@@ -17,6 +17,9 @@ namespace InazumaSearch.Forms
 {
     public partial class BrowserForm : Form
     {
+        private bool manualCrawlStarting;
+        private CrawlProgressForm activeCrawlProgressForm;
+
         public ChromiumWebBrowser ChromeBrowser { get; set; }
         public Core.Application App { get; set; }
         public DBStateApi DBState { get; set; }
@@ -964,56 +967,90 @@ namespace InazumaSearch.Forms
 
         protected virtual void CrawlStart(IEnumerable<string> targetDirPaths = null)
         {
-            // 検索対象フォルダが存在するかどうかをチェック
-            foreach (var dirPath in App.GetCrawlTargetDirPaths(targetDirPaths))
+            var activeOwner = Core.Application.BootingBrowserForms.FirstOrDefault(
+                form => ReferenceEquals(form.App, App) && form.manualCrawlStarting);
+            if (activeOwner != null || manualCrawlStarting || App.Crawler.ManualCrawlIsRunning)
             {
-                if (!Directory.Exists(dirPath))
+                var activeForm = activeOwner?.activeCrawlProgressForm ?? activeCrawlProgressForm;
+                if (activeForm != null && !activeForm.IsDisposed)
                 {
-                    Util.ShowErrorMessage(this, $"下記の検索対象フォルダが見つかりませんでした。\n{dirPath}\n\n検索対象フォルダの設定を変更してから、再度クロールを行ってください。");
-                    return;
+                    if (activeForm.WindowState == FormWindowState.Minimized)
+                        activeForm.WindowState = FormWindowState.Normal;
+                    activeForm.Activate();
                 }
+                return;
             }
-
-            // 実行前にDBのサイズを取得
-            var dbFileSize = App.GM.GetDBFileSizeTotal();
-
-            // ルートパスを取得 
-            var rootPath = Path.GetPathRoot(Path.GetFullPath(App.GM.DBDirPath));
-
-            // ルートパスがアルファベットから始まっていれば、ローカルにDBがあるとみなし、空き容量チェック
-            var driveLetter = rootPath.Substring(0, 1);
-            if (Regex.IsMatch(driveLetter, "[a-zA-Z]"))
+            manualCrawlStarting = true;
+            var shown = false;
+            try
             {
-                // ドライブの空き容量を取得 
-                var driveFreeSpaceSize = new DriveInfo(driveLetter).AvailableFreeSpace;
-
-                // ドライブの空き容量(DBサイズ分を除く)が2GB未満の場合は警告
-                if ((driveFreeSpaceSize - dbFileSize) < 1024L * 1024L * 1024L * 2L)
+                // 検索対象フォルダが存在するかどうかをチェック
+                foreach (var dirPath in App.GetCrawlTargetDirPaths(targetDirPaths))
                 {
-                    var freeSpaceByGB = Math.Round(driveFreeSpaceSize / (decimal)(1024L * 1024L * 1024L), 2);
-                    var freeSpaceCaption = freeSpaceByGB.ToString() + "GB";
-                    var msg = $"{driveLetter.ToUpper()}ドライブの空き容量が残り少なくなっているため\nクロールによってDBのサイズが拡大し、空き容量が無くなる可能性があります。\n(現在の空き容量: {freeSpaceCaption})\n\nクロールを実行してもよろしいですか？";
-                    var res = MessageBox.Show(this, msg, "警告", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
-                    if (res == DialogResult.No)
+                    if (!Directory.Exists(dirPath))
                     {
+                        Util.ShowErrorMessage(this, $"下記の検索対象フォルダが見つかりませんでした。\n{dirPath}\n\n検索対象フォルダの設定を変更してから、再度クロールを行ってください。");
                         return;
                     }
                 }
+
+                // 実行前にDBのサイズを取得
+                var dbFileSize = App.GM.GetDBFileSizeTotal();
+
+                // ルートパスを取得
+                var rootPath = Path.GetPathRoot(Path.GetFullPath(App.GM.DBDirPath));
+
+                // ルートパスがアルファベットから始まっていれば、ローカルにDBがあるとみなし、空き容量チェック
+                var driveLetter = rootPath.Substring(0, 1);
+                if (Regex.IsMatch(driveLetter, "[a-zA-Z]"))
+                {
+                    // ドライブの空き容量を取得
+                    var driveFreeSpaceSize = new DriveInfo(driveLetter).AvailableFreeSpace;
+
+                    // ドライブの空き容量(DBサイズ分を除く)が2GB未満の場合は警告
+                    if ((driveFreeSpaceSize - dbFileSize) < 1024L * 1024L * 1024L * 2L)
+                    {
+                        var freeSpaceByGB = Math.Round(driveFreeSpaceSize / (decimal)(1024L * 1024L * 1024L), 2);
+                        var freeSpaceCaption = freeSpaceByGB.ToString() + "GB";
+                        var msg = $"{driveLetter.ToUpper()}ドライブの空き容量が残り少なくなっているため\nクロールによってDBのサイズが拡大し、空き容量が無くなる可能性があります。\n(現在の空き容量: {freeSpaceCaption})\n\nクロールを実行してもよろしいですか？";
+                        var res = MessageBox.Show(this, msg, "警告", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+                        if (res == DialogResult.No)
+                        {
+                            return;
+                        }
+                    }
+                }
+
+                TryEvaluateJavaScriptAsync("$('#CRAWL-START').addClass('disabled'); $('#SETTING-LINK').addClass('disabled'); refreshLastCrawlTimeCaption();");
+
+                var f = new CrawlProgressForm(App, cancelRequestingCallback: () =>
+                {
+                    TryEvaluateJavaScriptAsync("displayCrawlInterruptingMessageIfTakeLongTime();");
+                }, stoppedCallback: () =>
+                {
+                    manualCrawlStarting = false;
+                    activeCrawlProgressForm = null;
+                    if (IsDisposed) return;
+                    TryEvaluateJavaScriptAsync("$('#CRAWL-START').removeClass('disabled'); $('#SETTING-LINK').removeClass('disabled'); refreshLastCrawlTimeCaption();");
+                })
+                {
+                    TargetDirPaths = targetDirPaths
+                };
+                activeCrawlProgressForm = f;
+                f.Show(this);
+                shown = true;
+            }
+            finally
+            {
+                if (!shown)
+                {
+                    manualCrawlStarting = false;
+                    activeCrawlProgressForm?.Dispose();
+                    activeCrawlProgressForm = null;
+                    TryEvaluateJavaScriptAsync("$('#CRAWL-START').removeClass('disabled'); $('#SETTING-LINK').removeClass('disabled');");
+                }
             }
 
-            TryEvaluateJavaScriptAsync("$('#CRAWL-START').addClass('disabled'); $('#SETTING-LINK').addClass('disabled'); refreshLastCrawlTimeCaption();");
-
-            var f = new CrawlProgressForm(App, cancelRequestingCallback: () =>
-            {
-                TryEvaluateJavaScriptAsync("displayCrawlInterruptingMessageIfTakeLongTime();");
-            }, stoppedCallback: () =>
-            {
-                TryEvaluateJavaScriptAsync("$('#CRAWL-START').removeClass('disabled'); $('#SETTING-LINK').removeClass('disabled'); refreshLastCrawlTimeCaption();");
-            })
-            {
-                TargetDirPaths = targetDirPaths
-            };
-            f.Show(this);
         }
 
 

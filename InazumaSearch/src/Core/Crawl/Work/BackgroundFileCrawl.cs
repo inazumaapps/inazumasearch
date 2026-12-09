@@ -88,7 +88,7 @@ namespace InazumaSearch.Core.Crawl.Work
                 else
                 {
                     // DB内に存在する親フォルダ内の文書データを取得 (スキップ・削除の判定を行うため)
-                    var dbRecordMap = DBDocumentRecordListUp(new[] { Path.GetDirectoryName(FilePath) });
+                    var dbRecordMap = DBDocumentRecordListUp(new[] { Path.GetDirectoryName(FilePath) }, cToken);
 
                     // ファイルの登録処理をワークスタックに追加
                     workStack.Push(new Work.DocumentFileUpdate(_app, IsBackgroundCrawl, FilePath, dbRecordMap));

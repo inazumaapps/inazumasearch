@@ -77,7 +77,7 @@ namespace InazumaSearch.Core.Crawl.Work
             else
             {
                 // DB内に存在する、対象フォルダ以下の文書データを取得 (スキップ・削除の判定を行うため)
-                var dbRecordMap = DBDocumentRecordListUp(new[] { DirPath });
+                var dbRecordMap = DBDocumentRecordListUp(new[] { DirPath }, cToken);
 
                 // DBの不要な文書削除処理をワークスタックに追加（下記処理が終わった後に呼び出される）
                 workStack.Push(new DBPurge(_app, IsBackgroundCrawl, dbRecordMap));
