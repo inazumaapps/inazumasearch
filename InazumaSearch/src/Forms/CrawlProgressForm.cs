@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using InazumaSearch.Core.Crawl;
@@ -11,6 +12,9 @@ namespace InazumaSearch.Forms
 {
     public partial class CrawlProgressForm : Form
     {
+        private readonly CancellationTokenSource closeCancellation = new CancellationTokenSource();
+        private bool crawlFinished;
+
         protected DateTime StartingTime { get; set; }
         public Core.Application App { get; set; }
 
@@ -53,7 +57,7 @@ namespace InazumaSearch.Forms
         }
 
 
-        private void Form_Shown(object sender, EventArgs e)
+        private async void Form_Shown(object sender, EventArgs e)
         {
             ProgressBar.Enabled = true;
             ProgressBar.Style = ProgressBarStyle.Marquee;
@@ -61,11 +65,42 @@ namespace InazumaSearch.Forms
             StartingTime = DateTime.Now;
             timeCounter.Start();
 
-            // 最終クロール情報を保存
-            App.UserSettings.SaveOnCrawl(DateTime.Now, TargetDirPaths);
+            try
+            {
+                App.UserSettings.SaveOnCrawl(DateTime.Now, TargetDirPaths);
+                await App.Crawler.DisableAlwaysCrawlAutoRebootAsync(ExecuteCrawl);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                App.Logger.Error(ex);
+                if (!IsDisposed)
+                {
+                    Text = "クロール失敗";
+                    statusText.Text = "クロールを完了できませんでした。";
+                    BtnCancel.Text = "閉じる";
+                    Core.Util.ShowErrorMessage(this, "クロールを完了できませんでした。\n" + ex.Message);
+                }
+            }
+            finally
+            {
+                crawlFinished = true;
+                closeCancellation.Dispose();
+                if (!IsDisposed)
+                {
+                    timeCounter.Stop();
+                    TaskbarManager.Instance.SetProgressState(TaskbarProgressBarState.NoProgress, Handle);
+                }
+                try
+                {
+                    if (App.UserSettings.AlwaysCrawlMode && !App.Crawler.AlwaysCrawlIsRunning
+                        && !App.Crawler.ManualCrawlIsRunning)
+                        App.Crawler.StartAlwaysCrawl();
+                }
+                catch (Exception ex) { App.Logger.Error(ex); }
+                finally { StoppedCallback?.Invoke(); }
+            }
 
-            // 常駐クロールの自動再起動を無効化した状態で、クロールのメイン処理を実行
-            App.Crawler.DisableAlwaysCrawlAutoRebootAsync(ExecuteCrawl());
         }
 
         /// <summary>
@@ -79,6 +114,9 @@ namespace InazumaSearch.Forms
             {
                 await App.Crawler.StopAlwaysCrawlIfRunningAsync(); // 停止完了まで待機
             }
+
+            // 常駐クロール停止待ちの間に閉じられた場合は、手動クロールを開始しない。
+            closeCancellation.Token.ThrowIfCancellationRequested();
 
             // 全体クロール開始
             TaskbarManager.Instance.SetProgressState(TaskbarProgressBarState.Indeterminate, Handle);
@@ -152,7 +190,9 @@ namespace InazumaSearch.Forms
 
 
                 }
-            });
+            }, closeCancellation.Token);
+
+            if (IsDisposed) return;
 
             // 正常終了時、表示を更新
             if (res.Finished)
@@ -179,14 +219,7 @@ namespace InazumaSearch.Forms
                 Text = "クロール完了";
             }
 
-            timeCounter.Stop();
-            if (StoppedCallback != null) StoppedCallback.Invoke();
 
-            // 常駐クロールモードで、かつ常駐クロールが始まっていなければ、常駐クロールを再開
-            if (App.UserSettings.AlwaysCrawlMode && !App.Crawler.AlwaysCrawlIsRunning)
-            {
-                App.Crawler.StartAlwaysCrawl();
-            }
         }
 
         private void BtnCancel_Click(object sender, EventArgs e)
@@ -200,21 +233,12 @@ namespace InazumaSearch.Forms
             statusTimeCount.Text = string.Format("処理時間: {0}", span.ToString(@"mm\:ss"));
         }
 
-        private async void Form_FormClosed(object sender, FormClosedEventArgs e)
+        private void Form_FormClosed(object sender, FormClosedEventArgs e)
         {
-            // 実行中の手動クロール処理があればキャンセル
-            if (App.Crawler.ManualCrawlIsRunning)
+            if (!crawlFinished)
             {
-                // キャンセル要求時処理を実行
-                if (CancelRequestingCallback != null) CancelRequestingCallback.Invoke();
-
-                await App.Crawler.StopManualCrawlIfRunningAsync();
-
-                // 常駐クロールモードで、かつ常駐クロールが始まっていなければ、常駐クロールを再開
-                if (App.UserSettings.AlwaysCrawlMode && !App.Crawler.AlwaysCrawlIsRunning)
-                {
-                    App.Crawler.StartAlwaysCrawl();
-                }
+                CancelRequestingCallback?.Invoke();
+                closeCancellation.Cancel();
             }
         }
 

@@ -53,7 +53,7 @@ namespace InazumaSearch.Core.Crawl.Work
             var ignoreSettings = _app.GetIgnoreSettings();
 
             // DB内に存在する全文書ファイルのデータを取得 (スキップ・削除の判定を行うため)
-            var dbRecordMap = DBDocumentRecordListUp(TargetDirPaths);
+            var dbRecordMap = DBDocumentRecordListUp(TargetDirPaths, cToken);
 
             // 実際にファイルを検索する対象フォルダパスを決定
             // プロパティで指定されていればそのパスリストを使用、指定されていなければユーザー設定から取得した全ての検索対象フォルダ

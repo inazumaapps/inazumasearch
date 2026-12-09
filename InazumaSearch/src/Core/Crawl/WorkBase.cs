@@ -123,7 +123,7 @@ namespace InazumaSearch.Core.Crawl
         /// <param name="targetDirPaths">検索対象のフォルダ一覧（省略時やnull時は全検索対象フォルダを検索）</param>
         /// <returns>対象ファイルの一覧</returns>
         protected virtual IDictionary<string, Groonga.RecordSet.Record> DBDocumentRecordListUp(
-              IEnumerable<string> targetDirPaths = null
+              IEnumerable<string> targetDirPaths = null, CancellationToken cancellationToken = default(CancellationToken)
         )
         {
             string filter = null;
@@ -142,29 +142,22 @@ namespace InazumaSearch.Core.Crawl
                 filter = $"({string.Join(" || ", exprs1)}) || ({string.Join(" && ", exprs2)})";
             }
 
-            var alreadyRecords = _app.GM.Select(
+            return DocumentRecordReader.Read((pageFilter, pageSize) => _app.GM.Select(
                   Table.Documents
                 , outputColumns: new[] {
-                          Column.Documents.KEY
+                          Groonga.VColumn.ID
+                        , Column.Documents.KEY
                         , Column.Documents.FILE_UPDATED_AT
                         , Column.Documents.SIZE
                         , Column.Documents.FILE_PATH
                         , Column.Documents.APPLICATION_MAJOR_VERSION_ON_UPDATED
                         , Column.Documents.APPLICATION_MINOR_VERSION_ON_UPDATED
                 }
-                , limit: -1 // 全件
-                , filter: filter
-            );
-            var alreadyRecordMap = new Dictionary<string, Groonga.RecordSet.Record>();
-            foreach (var rec in alreadyRecords.SearchResult.Records)
-            {
-                alreadyRecordMap.Add((string)rec[Column.Documents.KEY], rec);
-            }
+                , limit: pageSize
+                , filter: pageFilter
+                , sortKeys: new[] { Groonga.VColumn.ID }
+            ).SearchResult.Records, filter, cancellationToken, () => InsertCoolTime(50));
 
-            // 常駐クロールの場合はクールタイムを挟む (処理の経過時間×3, 最低0.05秒)
-            InsertCoolTime(50);
-
-            return alreadyRecordMap;
         }
 
 

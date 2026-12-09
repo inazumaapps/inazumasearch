@@ -214,6 +214,8 @@
     <Compile Include="src\Core\Crawl\FileWatcher.cs" />
     <Compile Include="src\Core\ProgressGuageState.cs" />
     <Compile Include="src\Core\Crawl\IWork.cs" />
+    <Compile Include="src\Core\Crawl\DocumentFileMetadata.cs" />
+    <Compile Include="src\Core\Crawl\DocumentRecordReader.cs" />
     <Compile Include="src\Core\Crawl\Result.cs" />
     <Compile Include="src\Core\Crawl\WorkBase.cs" />
     <Compile Include="src\Core\Crawl\Work\BackgroundFileCrawl.cs" />
