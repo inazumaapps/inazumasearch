@@ -579,16 +579,35 @@ namespace InazumaSearch.Core
 
                         while ((charRead = reader.Read(charBuffer, 0, charBuffer.Length)) > 0)
                         {
-                            builder.Append(charBuffer);
+                            builder.Append(charBuffer, 0, charRead);
                         }
                     }
-                    return new ExtractFileSuccess() { Body = builder.ToString() };
+                    return new ExtractFileSuccess() { Body = builder.ToString().TrimEnd('\0') };
                 }
                 else
                 {
-                    // 10MB未満の場合は、すべてまとめて読み込む
+                    // 10MB以下の場合は、すべてまとめて読み込む
                     var bytes = File.ReadAllBytes(path);
-                    var charCode = ReadJEnc.JP.GetEncoding(bytes, bytes.Length, out body);
+                    ReadJEnc.JP.GetEncoding(bytes, bytes.Length, out body);
+
+                    // UTF-16の末尾を壊さないよう、判定失敗時だけ末尾のNULを除いて再判定
+                    if (body == null && bytes.Length > 0 && bytes[bytes.Length - 1] == 0)
+                    {
+                        var length = bytes.Length;
+                        while (length > 0 && bytes[length - 1] == 0)
+                        {
+                            length--;
+                        }
+
+                        if (length == 0)
+                        {
+                            body = string.Empty;
+                        }
+                        else
+                        {
+                            ReadJEnc.JP.GetEncoding(bytes, length, out body);
+                        }
+                    }
 
                     if (body == null)
                     {
@@ -600,7 +619,7 @@ namespace InazumaSearch.Core
                     }
                     else
                     {
-                        return new ExtractFileSuccess() { Body = body };
+                        return new ExtractFileSuccess() { Body = body.TrimEnd('\0') };
                     }
 
 

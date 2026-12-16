@@ -7,7 +7,7 @@ asmLines.each do |line|
 	end
 end
 
-unless asmLines
+unless version
 	$stderr.puts "AssemblyVersion not found."
 	return
 end
@@ -42,7 +42,7 @@ RELEASE_PORTABLE_EXE = {}
 RELEASE_PORTABLE_EXE['x86'] = "InazumaSearch/bin/Release_Portable/x86/program/InazumaSearch.exe"
 RELEASE_PORTABLE_EXE['x64'] = "InazumaSearch/bin/Release_Portable/x64/program/InazumaSearch.exe"
 
-SRCS = FileList['InazumaSearch/**/*']
+SRCS = FileList['InazumaSearch/**/*', 'InazumaSearch_Debug/Properties/AssemblyInfo.cs']
 SRCS.exclude('InazumaSearch/bin/**/*')
 SRCS.exclude('InazumaSearch/obj/**/*')
 
@@ -199,7 +199,7 @@ def make_zip(conf_type, platform, dest_zip_path)
 	    rm dest_zip_path if File.exist?(dest_zip_path)
 	    
 	    cd "InazumaSearch/bin/#{conf_type}/#{platform}" do
-	        sh %Q|7z a -x!*.pdb -x!plugins -x!InazumaSearch.PluginSDK.dll -x!data -x!NLog.config -x!GPUCache -x!*.vshost.exe -x!*.vshost.exe.* -x!_DebugExeTemporary -x!locales -x!swiftshader -x!debug.log "../../../../#{dest_zip_path}" .|
+	        sh %Q|7z a -xr!InazumaSearchUnitTest.* -xr!Microsoft.*TestPlatform.* -x!*.pdb -x!plugins -x!InazumaSearch.PluginSDK.dll -x!data -x!NLog.config -x!GPUCache -x!*.vshost.exe -x!*.vshost.exe.* -x!_DebugExeTemporary -x!locales -x!swiftshader -x!debug.log "../../../../#{dest_zip_path}" .|
 	        sh %Q|7z a "../../../../#{dest_zip_path}" InazumaSearch.pdb|
 	        sh %Q|7z a "../../../../#{dest_zip_path}" restart.pdb|
 	        sh %Q|7z a "../../../../#{dest_zip_path}" locales/ja.pak|
@@ -225,7 +225,7 @@ def make_portable_zip(conf_type, platform, dest_zip_path)
 	    
 	    cd "InazumaSearch/bin/#{conf_type}/#{platform}" do
 	        # 圧縮
-	        sh %Q|7z a -x!program/*.pdb -x!program/plugins -x!program/InazumaSearch.PluginSDK.dll -x!portableLaunch.exe.config -x!data -x!program/NLog.config -x!program/GPUCache -x!program/*.vshost.exe -x!program/*.vshost.exe.* -x!program/_DebugExeTemporary -x!program/locales/*.pak -x!program/swiftshader -x!program/debug.log "../../../../#{dest_zip_path}" .|
+	        sh %Q|7z a -xr!InazumaSearchUnitTest.* -xr!Microsoft.*TestPlatform.* -x!program/*.pdb -x!program/plugins -x!program/InazumaSearch.PluginSDK.dll -x!portableLaunch.exe.config -x!data -x!program/NLog.config -x!program/GPUCache -x!program/*.vshost.exe -x!program/*.vshost.exe.* -x!program/_DebugExeTemporary -x!program/locales/*.pak -x!program/swiftshader -x!program/debug.log "../../../../#{dest_zip_path}" .|
 	        sh %Q|7z a "../../../../#{dest_zip_path}" program/InazumaSearch.pdb|
 	        sh %Q|7z a "../../../../#{dest_zip_path}" program/restart.pdb|
 	        sh %Q|7z a "../../../../#{dest_zip_path}" ../anycpu/InazumaSearchPortable.exe|

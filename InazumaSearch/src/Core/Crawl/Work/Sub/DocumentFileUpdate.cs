@@ -212,24 +212,18 @@ namespace InazumaSearch.Core.Crawl.Work
                 return UpdateResult.SKIPPED;
             }
 
-            // ファイルが削除されていない場合、見つかった対象ファイルとして登録（DBからの文書削除時に使用）
-            crawlResult.FoundTargetFilePathSet.Add(FilePath);
-
-            // ファイル情報取得
             var fileInfo = new FileInfo(FilePath);
-
+            long fileSize;
             DateTime fileUpdated;
-            try
+            if (!DocumentFileMetadata.TryRead(() => fileInfo.Length, () => fileInfo.LastWriteTime,
+                ex => Logger.Warn(ex.ToString()), out fileSize, out fileUpdated))
             {
-                fileUpdated = fileInfo.LastWriteTime;
+                Logger.Debug($"Target file disappeared - {FilePath}");
+                return UpdateResult.SKIPPED;
             }
-            catch (Exception ex) // 不正な日付の場合はArgumentOutOfRangeExceptionが発生することがある
-            {
-                // 仮の日付を設定
-                Logger.Warn(ex.ToString());
-                fileUpdated = DateTime.MinValue;
-            }
-            var fileSize = fileInfo.Length;
+
+            // 情報取得中に消失したファイルは、後続のDB整理で再確認できるよう記録しない。
+            crawlResult.FoundTargetFilePathSet.Add(FilePath);
             var key = Util.MakeDocumentFileKey(FilePath);
 
             // ファイルがすでに登録されていて、日付もサイズも変わっていなければスキップ

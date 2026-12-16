@@ -19,6 +19,8 @@ namespace InazumaSearch.Core.Crawl
         /// </summary>
         public virtual IList<FileSystemEvent> EventQueue { get; set; } = new List<FileSystemEvent>();
 
+        private readonly object watcherLock = new object();
+
         protected NLog.Logger logger;
         protected IList<string> targetDirPaths;
 
@@ -33,30 +35,36 @@ namespace InazumaSearch.Core.Crawl
         /// </summary>
         public virtual void Start()
         {
-            foreach (var targetDirPath in targetDirPaths)
+            lock (watcherLock)
             {
-                var watcher = new System.IO.FileSystemWatcher(targetDirPath)
+                if (watchers.Any()) return;
+
+                foreach (var targetDirPath in targetDirPaths)
                 {
-                    NotifyFilter =
-                        System.IO.NotifyFilters.LastWrite |
-                        System.IO.NotifyFilters.DirectoryName |
-                        System.IO.NotifyFilters.FileName |
-                        System.IO.NotifyFilters.Security |
-                        System.IO.NotifyFilters.Size |
-                        System.IO.NotifyFilters.Attributes,
-                    Filter = "" // すべてのファイルが対象
-                };
+                    var watcher = new System.IO.FileSystemWatcher(targetDirPath)
+                    {
+                        NotifyFilter =
+                            System.IO.NotifyFilters.LastWrite |
+                            System.IO.NotifyFilters.DirectoryName |
+                            System.IO.NotifyFilters.FileName |
+                            System.IO.NotifyFilters.Security |
+                            System.IO.NotifyFilters.Size |
+                            System.IO.NotifyFilters.Attributes,
+                        Filter = "" // すべてのファイルが対象
+                    };
 
-                watcher.Created += Watcher_Created;
-                watcher.Changed += Watcher_Changed;
-                watcher.Renamed += Watcher_Renamed;
-                watcher.Deleted += Watcher_Deleted;
-                watcher.Error += Watcher_Error;
+                    watcher.Created += Watcher_Created;
+                    watcher.Changed += Watcher_Changed;
+                    watcher.Renamed += Watcher_Renamed;
+                    watcher.Deleted += Watcher_Deleted;
+                    watcher.Error += Watcher_Error;
 
-                watcher.EnableRaisingEvents = true;
-                watcher.IncludeSubdirectories = true;
+                    watcher.IncludeSubdirectories = true;
 
-                watchers[targetDirPath] = watcher;
+                    // イベントが届く前に登録し、エラー時の停止処理でも解放できるようにする
+                    watchers[targetDirPath] = watcher;
+                    watcher.EnableRaisingEvents = true;
+                }
             }
         }
 
@@ -65,7 +73,10 @@ namespace InazumaSearch.Core.Crawl
         /// </summary>
         public virtual bool IsStarted()
         {
-            return watchers.Any();
+            lock (watcherLock)
+            {
+                return watchers.Any();
+            }
         }
 
         /// <summary>
@@ -73,8 +84,11 @@ namespace InazumaSearch.Core.Crawl
         /// </summary>
         public virtual void Restart()
         {
-            if (IsStarted()) Stop();
-            Start();
+            lock (watcherLock)
+            {
+                Stop();
+                Start();
+            }
         }
 
         /// <summary>
@@ -82,15 +96,18 @@ namespace InazumaSearch.Core.Crawl
         /// </summary>
         public virtual void Stop()
         {
-            // FileSystemWatcherによる監視を終了する
-            foreach (var watcher in watchers.Values)
+            lock (watcherLock)
             {
-                watcher.EnableRaisingEvents = false;
-                watcher.Dispose();
-            }
+                // 先に切り離し、停止中に再度Stopが呼ばれても同じ監視を列挙しない
+                var stoppingWatchers = watchers.Values.ToArray();
+                watchers.Clear();
 
-            // 監視オブジェクトをクリア
-            watchers.Clear();
+                foreach (var watcher in stoppingWatchers)
+                {
+                    watcher.EnableRaisingEvents = false;
+                    watcher.Dispose();
+                }
+            }
         }
 
         private void Watcher_Deleted(object sender, System.IO.FileSystemEventArgs e)
@@ -102,10 +119,15 @@ namespace InazumaSearch.Core.Crawl
 
         private void Watcher_Renamed(object sender, System.IO.RenamedEventArgs e)
         {
-            logger.Trace("[FileWatcher] Renamed - {0} -> {1}", e.OldFullPath, e.FullPath);
-            var targetType = (Directory.Exists(e.FullPath) ? FileSystemEventTargetType.FOLDER : FileSystemEventTargetType.FILE);
-            EventQueue.Add(new FileSystemEvent() { Type = FileSystemEventType.DELETE, Path = e.OldFullPath, TargetType = targetType });
-            EventQueue.Add(new FileSystemEvent() { Type = FileSystemEventType.UPDATE, Path = e.FullPath, TargetType = targetType });
+            // OldFullPathは内部でSystem.IO.Path.GetPathRootを呼ぶため長いパスで例外になる。
+            // 監視ルートと相対名からAlphaFSで組み立てる（サブフォルダ・UNCにも対応）。
+            var watcher = (System.IO.FileSystemWatcher)sender;
+            var oldPath = Path.Combine(watcher.Path, e.OldName);
+            var newPath = Path.Combine(watcher.Path, e.Name);
+            logger.Trace("[FileWatcher] Renamed - {0} -> {1}", oldPath, newPath);
+            var targetType = (Directory.Exists(newPath) ? FileSystemEventTargetType.FOLDER : FileSystemEventTargetType.FILE);
+            EventQueue.Add(new FileSystemEvent() { Type = FileSystemEventType.DELETE, Path = oldPath, TargetType = targetType });
+            EventQueue.Add(new FileSystemEvent() { Type = FileSystemEventType.UPDATE, Path = newPath, TargetType = targetType });
         }
 
         private void Watcher_Changed(object sender, System.IO.FileSystemEventArgs e)

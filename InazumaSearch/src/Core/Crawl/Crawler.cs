@@ -19,7 +19,7 @@ namespace InazumaSearch.Core.Crawl
             /// <summary>
             /// タスクがまだ実行中かどうか
             /// </summary>
-            public virtual bool Running { get { return Task.Status == TaskStatus.Running; } }
+            public virtual bool Running { get { return !Task.IsCompleted; } }
 
             /// <summary>
             /// コンストラクタ
@@ -45,6 +45,8 @@ namespace InazumaSearch.Core.Crawl
         /// </summary>
         public NLog.Logger Logger { get; protected set; }
 
+        private readonly object crawlStateLock = new object();
+
         public Core.Application App { get; set; }
 
         /// <summary>
@@ -55,12 +57,12 @@ namespace InazumaSearch.Core.Crawl
         /// <summary>
         /// 手動クロールが実行中かどうか
         /// </summary>
-        public virtual bool ManualCrawlIsRunning { get { return ManualCrawlState != null && ManualCrawlState.Running; } }
+        public virtual bool ManualCrawlIsRunning { get { lock (crawlStateLock) return ManualCrawlState != null && ManualCrawlState.Running; } }
 
         /// <summary>
         /// 常駐クロールが実行中かどうか
         /// </summary>
-        public virtual bool AlwaysCrawlIsRunning { get { return AlwaysCrawlState != null && AlwaysCrawlState.Running; } }
+        public virtual bool AlwaysCrawlIsRunning { get { lock (crawlStateLock) return AlwaysCrawlState != null && AlwaysCrawlState.Running; } }
 
         /// <summary>
         /// 常駐クロールプロセスの自動再起動停止フラグ
@@ -92,85 +94,99 @@ namespace InazumaSearch.Core.Crawl
         /// </summary>
         public virtual async Task<Result> RunFullCrawlAsync(
             IEnumerable<string> targetDirPaths
-            , EventHandler<ProgressState> progressChangedCallback = null)
+            , EventHandler<ProgressState> progressChangedCallback = null
+            , CancellationToken cancellationToken = default(CancellationToken))
         {
-            if (ManualCrawlIsRunning) throw new InvalidOperationException("すでに手動クロール処理が実行中です。");
-            if (AlwaysCrawlIsRunning) throw new InvalidOperationException("手動クロールと常駐クロールを同時に実行しようとしました。");
-
-            // 進捗報告用オブジェクトの作成
-            var progress = new Progress<ProgressState>();
-            if (progressChangedCallback != null) progress.ProgressChanged += progressChangedCallback;
-
-            // 処理取り消しを可能とするためにCancellationTokenSourceを生成
-            var ctSource = new CancellationTokenSource();
-
-            // クロール結果オブジェクトを生成
+            Task task;
+            CancellationTokenSource ctSource;
             var res = new Result() { Finished = false };
-
-            // 手動クロールのメイン処理（別スレッドで実行）
-            var t = Task.Run(() =>
+            lock (crawlStateLock)
             {
-                Logger.Info("手動クロール開始");
+                if (ManualCrawlIsRunning) throw new InvalidOperationException("すでに手動クロール処理が実行中です。");
+                if (AlwaysCrawlIsRunning) throw new InvalidOperationException("手動クロールと常駐クロールを同時に実行しようとしました。");
+                cancellationToken.ThrowIfCancellationRequested();
+                var progress = new Progress<ProgressState>();
+                if (progressChangedCallback != null) progress.ProgressChanged += progressChangedCallback;
+                ctSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                task = Task.Run(() => ExecuteManualCrawl(targetDirPaths, res, ctSource, progress), ctSource.Token);
+                ManualCrawlState = new CrawlState(task, ctSource);
+            }
+            try
+            {
+                await task;
+                return res;
+            }
+            finally
+            {
+                // Stop側の状態確認・Cancelと競合しないように登録を解除する。
+                lock (crawlStateLock) ctSource.Dispose();
+            }
+        }
 
-                try
+        protected virtual void ExecuteManualCrawl(IEnumerable<string> targetDirPaths, Result res,
+            CancellationTokenSource ctSource, IProgress<ProgressState> progress)
+        {
+            Logger.Info("手動クロール開始");
+
+            Task countTask = null;
+            try
+            {
+                // (1) 登録ファイル数の計測 (別スレッドで並列実行)
+                //     ※内部で例外が発生した場合には、ログのみ出力して処理を中断するため注意
+                countTask = Task.Run(() =>
                 {
-                    // (1) 登録ファイル数の計測 (別スレッドで並列実行)
-                    //     ※内部で例外が発生した場合には、ログのみ出力して処理を中断するため注意
-                    Task.Run(() =>
+                    var workStack = new Stack<IWork>();
+                    workStack.Push(new Work.TargetFileCount(App, isBackgroundCrawl: true, targetDirPaths: targetDirPaths));
+
+                    // ワークスタックが空になるまで順次実行
+                    while (workStack.Count >= 1)
                     {
-                        var workStack = new Stack<IWork>();
-                        workStack.Push(new Work.TargetFileCount(App, isBackgroundCrawl: true, targetDirPaths: targetDirPaths));
+                        var work = workStack.Pop();
+                        work.Execute(workStack, res, ctSource.Token, progress);
 
-                        // ワークスタックが空になるまで順次実行
-                        while (workStack.Count >= 1)
-                        {
-                            var work = workStack.Pop();
-                            work.Execute(workStack, res, ctSource.Token, progress);
+                        Thread.Sleep(0); // 他のスレッドに処理を渡す
+                        ctSource.Token.ThrowIfCancellationRequested(); // 取り消し判定
+                    }
 
-                            Thread.Sleep(0); // 他のスレッドに処理を渡す
-                            ctSource.Token.ThrowIfCancellationRequested(); // 取り消し判定
-                        }
+                });
 
-                    });
+                // (2) メインクロール処理
+                {
+                    var workStack = new Stack<IWork>();
+                    workStack.Push(new Work.ManualCrawl(App, isBackgroundCrawl: false, targetDirPaths: targetDirPaths));
 
-                    // (2) メインクロール処理
+                    // ワークスタックが空になるまで順次実行
+                    while (workStack.Count >= 1)
                     {
-                        var workStack = new Stack<IWork>();
-                        workStack.Push(new Work.ManualCrawl(App, isBackgroundCrawl: false, targetDirPaths: targetDirPaths));
+                        var work = workStack.Pop();
+                        work.Execute(workStack, res, ctSource.Token, progress);
 
-                        // ワークスタックが空になるまで順次実行
-                        while (workStack.Count >= 1)
-                        {
-                            var work = workStack.Pop();
-                            work.Execute(workStack, res, ctSource.Token, progress);
-
-                            Thread.Sleep(0); // 他のスレッドに処理を渡す
-                            ctSource.Token.ThrowIfCancellationRequested(); // 取り消し判定
-                        }
+                        Thread.Sleep(0); // 他のスレッドに処理を渡す
+                        ctSource.Token.ThrowIfCancellationRequested(); // 取り消し判定
                     }
                 }
-                catch (OperationCanceledException)
+            }
+            catch (OperationCanceledException)
+            {
+                Logger.Info("手動クロールをキャンセル");
+                return;
+            }
+            finally
+            {
+                ctSource.Cancel();
+                if (countTask != null)
                 {
-                    Logger.Info("手動クロールをキャンセル");
-                    return;
+                    try { countTask.GetAwaiter().GetResult(); }
+                    catch (OperationCanceledException) { }
+                    catch (Exception ex) { Logger.Warn(ex); }
                 }
+            }
 
-                Logger.Info("手動クロール完了");
+            Logger.Info("手動クロール完了");
 
-                // 手動クロール処理完了を通知
-                ((IProgress<ProgressState>)progress).Report(new ProgressState() { CurrentStep = ProgressState.Step.Finish });
-                res.Finished = true;
-
-            }, ctSource.Token);
-
-            // 実行状態を設定
-            ManualCrawlState = new CrawlState(t, ctSource);
-
-            // タスク完了／キャンセルを待機
-            await t;
-
-            // タスクが完了／キャンセル受付したら結果を戻す
-            return res;
+            // 手動クロール処理完了を通知
+            ((IProgress<ProgressState>)progress).Report(new ProgressState() { CurrentStep = ProgressState.Step.Finish });
+            res.Finished = true;
         }
 
         /// <summary>
@@ -178,141 +194,141 @@ namespace InazumaSearch.Core.Crawl
         /// </summary>
         public virtual void StartAlwaysCrawl()
         {
-            if (AlwaysCrawlIsRunning) throw new InvalidOperationException("すでに常駐クロール処理が実行中です。");
-            if (ManualCrawlIsRunning) throw new InvalidOperationException("手動クロールと常駐クロールを同時に実行しようとしました。");
-
-            // キャンセル用のオブジェクトを生成
-            var ctSource = new CancellationTokenSource();
-            var res = new Result() { Finished = false };
-
-            // 常駐クロールのメイン処理 (別スレッドで実行)
-            var t = Task.Factory.StartNew(() =>
+            lock (crawlStateLock)
             {
-                Logger.Info("常駐クロール開始");
+                if (AlwaysCrawlIsRunning) throw new InvalidOperationException("すでに常駐クロール処理が実行中です。");
+                if (ManualCrawlIsRunning) throw new InvalidOperationException("手動クロールと常駐クロールを同時に実行しようとしました。");
+                var ctSource = new CancellationTokenSource();
+                var res = new Result() { Finished = false };
+                var task = Task.Factory.StartNew(() => ExecuteAlwaysCrawl(res, ctSource),
+                    ctSource.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                AlwaysCrawlState = new CrawlState(task, ctSource);
+            }
+        }
 
-                // 開始を報告
-                ((IProgress<ProgressState>)AlwaysCrawlProgress).Report(new ProgressState() { CurrentStep = ProgressState.Step.AlwaysCrawlBegin });
+        protected virtual void ExecuteAlwaysCrawl(Result res, CancellationTokenSource ctSource)
+        {
+            Logger.Info("常駐クロール開始");
 
-                // ファイル監視オブジェクトを生成
-                var watchers = new List<System.IO.FileSystemWatcher>();
+            // 開始を報告
+            ((IProgress<ProgressState>)AlwaysCrawlProgress).Report(new ProgressState() { CurrentStep = ProgressState.Step.AlwaysCrawlBegin });
 
-                // ワークスタックを初期化
-                var workStack = new Stack<IWork>();
-                var workStackSet = new HashSet<IWork>(); // 処理の重複を確認するためのセット
+            // ファイル監視オブジェクトを生成
+            var watchers = new List<System.IO.FileSystemWatcher>();
 
-                // 最初にフルクロールを実行
-                workStack.Push(new Work.ManualCrawl(App, isBackgroundCrawl: true));
+            // ワークスタックを初期化
+            var workStack = new Stack<IWork>();
+            var workStackSet = new HashSet<IWork>(); // 処理の重複を確認するためのセット
 
-                // ファイル監視オブジェクト生成
-                var fileWatcher = new FileWatcher(Logger, App.UserSettings.TargetFolders.Select(f => f.Path).OrderBy(p => p).ToList());
+            // 最初にフルクロールを実行
+            workStack.Push(new Work.ManualCrawl(App, isBackgroundCrawl: true));
 
-                // メイン処理
-                try
+            // ファイル監視オブジェクト生成
+            var fileWatcher = new FileWatcher(Logger, App.UserSettings.TargetFolders.Select(f => f.Path).OrderBy(p => p).ToList());
+
+            // メイン処理
+            try
+            {
+                // 監視スタート
+                fileWatcher.Start();
+
+                // 無視設定を取得
+                var ignoreSettings = App.GetIgnoreSettings();
+
+                while (true)
                 {
-                    // 監視スタート
-                    fileWatcher.Start();
-
-                    // 無視設定を取得
-                    var ignoreSettings = App.GetIgnoreSettings();
-
-                    while (true)
+                    // ファイル変更イベントがあれば、対応するワークを生成
+                    if (fileWatcher.EventQueue.Count >= 1)
                     {
-                        // ファイル変更イベントがあれば、対応するワークを生成
-                        if (fileWatcher.EventQueue.Count >= 1)
+                        while (fileWatcher.EventQueue.Count >= 1)
                         {
-                            while (fileWatcher.EventQueue.Count >= 1)
+                            // キューの先頭にあるイベントを取得
+                            var evt = fileWatcher.EventQueue[0];
+                            fileWatcher.EventQueue.RemoveAt(0);
+
+                            if (Logger.IsTraceEnabled)
                             {
-                                // キューの先頭にあるイベントを取得
-                                var evt = fileWatcher.EventQueue[0];
-                                fileWatcher.EventQueue.RemoveAt(0);
-
-                                if (Logger.IsTraceEnabled)
-                                {
-                                    Logger.Trace("FileSystemEvent: {0} {1} {2}", evt.Type, evt.TargetType, evt.Path);
-                                }
-
-                                // イベントの種類に応じたワークを生成
-                                IWork work = null;
-                                if (evt.Type == FileSystemEventType.UPDATE)
-                                {
-                                    if (evt.TargetType == FileSystemEventTargetType.FILE)
-                                    {
-                                        work = new Work.BackgroundFileCrawl(App, evt.Path, ignoreSettings);
-                                    }
-                                    else if (evt.TargetType == FileSystemEventTargetType.FOLDER)
-                                    {
-                                        work = new Work.BackgroundDirectoryCrawl(App, evt.Path, ignoreSettings);
-                                    }
-                                }
-                                else if (evt.Type == FileSystemEventType.DELETE)
-                                {
-                                    if (evt.TargetType == FileSystemEventTargetType.FILE)
-                                    {
-                                        work = new Work.DBDocumentDelete(App, true, evt.Path);
-
-                                    }
-                                    else if (evt.TargetType == FileSystemEventTargetType.FOLDER)
-                                    {
-                                        work = new Work.DBDirectoryDelete(App, true, evt.Path);
-                                    }
-                                }
-
-                                // 処理対象外イベントならスキップ
-                                if (work == null) continue;
-
-                                // スタックに登録
-                                workStack.Push(work);
-                                workStackSet.Add(work);
-                                if (Logger.IsTraceEnabled)
-                                {
-                                    Logger.Trace("Work Push: {0}", work.TraceLogCaption);
-                                    Logger.Trace("Work Stack ({0}): [{1}]", workStack.Count, string.Join(", ", workStack.Select(w => w.TraceLogCaption)));
-                                }
-                            }
-                        }
-
-                        // ワークキューにワークがあれば、1つ取得して実行
-                        if (workStack.Count >= 1)
-                        {
-                            var nextWork = workStack.Pop();
-                            nextWork.Execute(workStack, res, ctSource.Token, AlwaysCrawlProgress);
-                            ctSource.Token.ThrowIfCancellationRequested(); // キャンセル受付
-                        }
-                        else
-                        {
-                            // ワークが1つも無い状態であれば、進捗を報告した上で、5秒待つ (1秒ごとにキャンセル受け付け)
-                            ((IProgress<ProgressState>)AlwaysCrawlProgress).Report(new ProgressState() { CurrentStep = ProgressState.Step.Finish });
-                            for (var i = 0; i < 5; i++)
-                            {
-                                Thread.Sleep(1000);
-                                ctSource.Token.ThrowIfCancellationRequested(); // キャンセル受付
+                                Logger.Trace("FileSystemEvent: {0} {1} {2}", evt.Type, evt.TargetType, evt.Path);
                             }
 
-                            // ファイル監視オブジェクトを再起動
-                            fileWatcher.Restart();
+                            // イベントの種類に応じたワークを生成
+                            IWork work = null;
+                            if (evt.Type == FileSystemEventType.UPDATE)
+                            {
+                                if (evt.TargetType == FileSystemEventTargetType.FILE)
+                                {
+                                    work = new Work.BackgroundFileCrawl(App, evt.Path, ignoreSettings);
+                                }
+                                else if (evt.TargetType == FileSystemEventTargetType.FOLDER)
+                                {
+                                    work = new Work.BackgroundDirectoryCrawl(App, evt.Path, ignoreSettings);
+                                }
+                            }
+                            else if (evt.Type == FileSystemEventType.DELETE)
+                            {
+                                if (evt.TargetType == FileSystemEventTargetType.FILE)
+                                {
+                                    work = new Work.DBDocumentDelete(App, true, evt.Path);
+
+                                }
+                                else if (evt.TargetType == FileSystemEventTargetType.FOLDER)
+                                {
+                                    work = new Work.DBDirectoryDelete(App, true, evt.Path);
+                                }
+                            }
+
+                            // 処理対象外イベントならスキップ
+                            if (work == null) continue;
+
+                            // スタックに登録
+                            workStack.Push(work);
+                            workStackSet.Add(work);
+                            if (Logger.IsTraceEnabled)
+                            {
+                                Logger.Trace("Work Push: {0}", work.TraceLogCaption);
+                                Logger.Trace("Work Stack ({0}): [{1}]", workStack.Count, string.Join(", ", workStack.Select(w => w.TraceLogCaption)));
+                            }
                         }
                     }
-                }
-                catch (OperationCanceledException)
-                {
-                    // ファイル監視オブジェクトをすべて解放
-                    fileWatcher.Stop();
-                    Logger.Info("常駐クロール終了");
 
-                    // 終了を報告
-                    ((IProgress<ProgressState>)AlwaysCrawlProgress).Report(new ProgressState() { CurrentStep = ProgressState.Step.AlwaysCrawlEnd });
+                    // ワークキューにワークがあれば、1つ取得して実行
+                    if (workStack.Count >= 1)
+                    {
+                        var nextWork = workStack.Pop();
+                        nextWork.Execute(workStack, res, ctSource.Token, AlwaysCrawlProgress);
+                        ctSource.Token.ThrowIfCancellationRequested(); // キャンセル受付
+                    }
+                    else
+                    {
+                        // ワークが1つも無い状態であれば、進捗を報告した上で、5秒待つ (1秒ごとにキャンセル受け付け)
+                        ((IProgress<ProgressState>)AlwaysCrawlProgress).Report(new ProgressState() { CurrentStep = ProgressState.Step.Finish });
+                        for (var i = 0; i < 5; i++)
+                        {
+                            Thread.Sleep(1000);
+                            ctSource.Token.ThrowIfCancellationRequested(); // キャンセル受付
+                        }
 
-                    return;
+                        // ファイル監視オブジェクトを再起動
+                        fileWatcher.Restart();
+                    }
                 }
-                catch (Exception ex)
-                {
-                    Logger.Error("常駐クロール処理でエラーが発生しました");
-                    Logger.Error(ex.ToString());
-                }
-            }, ctSource.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            }
+            catch (OperationCanceledException)
+            {
+                // ファイル監視オブジェクトをすべて解放
+                fileWatcher.Stop();
+                Logger.Info("常駐クロール終了");
 
-            // 実行状態を設定
-            AlwaysCrawlState = new CrawlState(t, ctSource);
+                // 終了を報告
+                ((IProgress<ProgressState>)AlwaysCrawlProgress).Report(new ProgressState() { CurrentStep = ProgressState.Step.AlwaysCrawlEnd });
+
+                return;
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("常駐クロール処理でエラーが発生しました");
+                Logger.Error(ex.ToString());
+            }
         }
 
         /// <summary>
@@ -320,14 +336,17 @@ namespace InazumaSearch.Core.Crawl
         /// </summary>
         public virtual async Task StopManualCrawlIfRunningAsync()
         {
-            if (ManualCrawlIsRunning)
+            Task task;
+            lock (crawlStateLock)
             {
-                // キャンセルをリクエスト
-                ManualCrawlState.CancellationTokenSource.Cancel();
-
-                // キャンセルが完了するまで待機
-                await ManualCrawlState.Task;
+                var state = ManualCrawlState;
+                if (state == null || !state.Running) return;
+                state.CancellationTokenSource.Cancel();
+                task = state.Task;
             }
+            try { await task; }
+            catch (OperationCanceledException) { }
+
         }
 
         /// <summary>
@@ -335,14 +354,17 @@ namespace InazumaSearch.Core.Crawl
         /// </summary>
         public virtual async Task StopAlwaysCrawlIfRunningAsync()
         {
-            if (AlwaysCrawlIsRunning)
+            Task task;
+            lock (crawlStateLock)
             {
-                // キャンセルをリクエスト
-                AlwaysCrawlState.CancellationTokenSource.Cancel();
-
-                // キャンセルが完了するまで待機
-                await AlwaysCrawlState.Task;
+                var state = AlwaysCrawlState;
+                if (state == null || !state.Running) return;
+                state.CancellationTokenSource.Cancel();
+                task = state.Task;
             }
+            try { await task; }
+            catch (OperationCanceledException) { }
+
         }
 
         /// <summary>
@@ -369,14 +391,14 @@ namespace InazumaSearch.Core.Crawl
         /// 常駐クロールプロセスの自動再起動を無効化した状態で、指定した非同期処理を実行する
         /// </summary>
         /// <param name="mainProc">実行する処理</param>
-        public virtual async void DisableAlwaysCrawlAutoRebootAsync(Task mainProc)
+        public virtual async Task DisableAlwaysCrawlAutoRebootAsync(Func<Task> mainProc)
         {
             var oldFlag = AlwaysCrawlAutoRebootDisabled;
             try
             {
                 Logger.Debug("常駐クロールプロセスの自動再起動を無効化");
                 AlwaysCrawlAutoRebootDisabled = true;
-                await mainProc;
+                await mainProc();
             }
             finally
             {
