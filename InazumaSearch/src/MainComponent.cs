@@ -78,7 +78,7 @@ namespace InazumaSearch
             try
             {
                 if (App.Crawler.TakeBackgroundFailure())
-                    Util.ShowErrorMessage("検索DBの異常により常駐クロールを停止しました。DBと設定を退避し、状態を確認してください。");
+                    Util.ShowErrorMessage("常駐クロールを停止しました。" + App.GM.RecoveryGuidance);
 
                 // 常駐クロールONの設定で、常駐クロールのプロセスが終了しており、かつ中断フラグがOFFなら再起動が必要
                 // 「再起動が必要」な状態が、少なくとも1 tick以上の期間続いていれば再起動する

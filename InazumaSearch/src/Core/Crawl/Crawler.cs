@@ -218,15 +218,17 @@ namespace InazumaSearch.Core.Crawl
             }
         }
 
+        internal virtual FileWatcher CreateFileWatcher()
+        {
+            return new FileWatcher(Logger, App.UserSettings.TargetFolders.Select(f => f.Path).OrderBy(p => p).ToList());
+        }
+
         protected virtual void ExecuteAlwaysCrawl(Result res, CancellationTokenSource ctSource)
         {
             Logger.Info("常駐クロール開始");
 
             // 開始を報告
             ((IProgress<ProgressState>)AlwaysCrawlProgress).Report(new ProgressState() { CurrentStep = ProgressState.Step.AlwaysCrawlBegin });
-
-            // ファイル監視オブジェクトを生成
-            var watchers = new List<System.IO.FileSystemWatcher>();
 
             // ワークスタックを初期化
             var workStack = new Stack<IWork>();
@@ -236,7 +238,7 @@ namespace InazumaSearch.Core.Crawl
             workStack.Push(new Work.ManualCrawl(App, isBackgroundCrawl: true));
 
             // ファイル監視オブジェクト生成
-            var fileWatcher = new FileWatcher(Logger, App.UserSettings.TargetFolders.Select(f => f.Path).OrderBy(p => p).ToList());
+            var fileWatcher = CreateFileWatcher();
 
             // メイン処理
             try
@@ -249,6 +251,7 @@ namespace InazumaSearch.Core.Crawl
 
                 while (true)
                 {
+                    ctSource.Token.ThrowIfCancellationRequested();
                     App.GM.EnsureAvailable();
                     // ファイル変更イベントがあれば、対応するワークを生成
                     if (fileWatcher.EventQueue.Count >= 1)

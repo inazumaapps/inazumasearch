@@ -5,7 +5,7 @@ namespace InazumaSearch.Groonga.Exceptions
     public enum FailureKind
     {
         Command, Corrupt, BodyDecompression, Compression, SharingViolation,
-        Stopped, Start, PendingReview, Send, Receive, EndOfStream, EmptyLine,
+        Stopped, Start, PendingReview, Prepare, Send, Receive, EndOfStream, EmptyLine,
         InvalidJson, InvalidHeader, InvalidBody, UnexpectedCount, Timeout, Exit
     }
 
@@ -46,7 +46,12 @@ namespace InazumaSearch.Groonga.Exceptions
                         return "Windows の共有違反です。DB保存先を使用中のプロセスを調べ、競合を解消してください。";
                     case FailureKind.PendingReview:
                         return "DBが使用中か、前回の処理結果が未確認です。他のGroongaが停止しているか確認してください。" + protect;
+                    case FailureKind.Prepare:
+                        return "送信前にデータの準備に失敗しました。入力内容と診断ログを確認してください。";
                     case FailureKind.Command:
+                        var command = (GroongaCommandError)this;
+                        if (command.ReturnCode == CommandReturnCode.GRN_NO_MEMORY_AVAILABLE)
+                            return "Groonga のメモリが不足しました。空きメモリと更新結果を確認してください。";
                         return "Groonga がエラーを返しました。診断ログを確認してください。";
                     case FailureKind.Stopped:
                         return "検索DBが停止中です。DBの移動や更新が完了してから再度お試しください。";

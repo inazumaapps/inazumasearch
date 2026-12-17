@@ -276,6 +276,7 @@ namespace InazumaSearchUnitTest
         [DataRow("[[-53,1,2]]", FailureKind.InvalidHeader)]
         [DataRow("[[0,1,2]]", FailureKind.InvalidBody)]
         [DataRow("[[0,1,2],[]]", FailureKind.InvalidBody)]
+        [DataRow("[[0,1,2],[[[-1],[]]]]", FailureKind.InvalidBody)]
         public void InvalidResponseIsNotZeroHits(string response, FailureKind kind)
         {
             var manager = new Fake(directory, response);
@@ -320,8 +321,16 @@ namespace InazumaSearchUnitTest
             manager.Reply = () => { inside.Set(); release.Wait(2000); return Corrupt; };
             var first = Task.Run(() => Fails(() =>
             {
-                if (purge) manager.Delete(Table.Documents, key: "existing");
-                else Load(manager);
+                if (!purge)
+                {
+                    Load(manager);
+                    return;
+                }
+                var path = Column.Documents.FILE_PATH;
+                var oldRecord = new RecordSet.Record(new[] { path },
+                    new[] { new RecordSet.Column { Name = path } }, new JToken[] { new JValue("removed") });
+                var records = new Dictionary<string, RecordSet.Record> { { "f:existing", oldRecord } };
+                new DBPurge(new TestApp(manager), false, records).Execute(null, new Result(), CancellationToken.None);
             }, FailureKind.Corrupt));
             Assert.IsTrue(inside.Wait(2000));
             var waiting = new ManualResetEventSlim();
@@ -331,6 +340,48 @@ namespace InazumaSearchUnitTest
             Assert.IsTrue(Task.WaitAll(new[] { first, second }, 5000));
             Assert.IsTrue(((GroongaCommandError)first.Result).HasLocation);
             Assert.AreEqual(purge ? 0 : 1, manager.Sent.Count(s => s.StartsWith("load")));
+        }
+
+        private sealed class ObservedCrawler : Crawler
+        {
+            public FileWatcher Watcher;
+            public ObservedCrawler(Application app) : base(app) { }
+            internal override FileWatcher CreateFileWatcher()
+            {
+                Watcher = base.CreateFileWatcher();
+                return Watcher;
+            }
+        }
+
+        [TestMethod]
+        public void ResidentFailureDisposesWatcherAndNotifiesOnlyOnce()
+        {
+            var manager = new Fake(directory, Corrupt);
+            var app = new TestApp(manager);
+            app.UserSettings.TargetFolders.Add(new UserSetting.TargetFolder { Path = directory });
+            app.UserSettings.PlainData.AlwaysCrawlMode = true;
+            var crawler = new ObservedCrawler(app);
+            crawler.StartAlwaysCrawl();
+            Assert.IsTrue(SpinWait.SpinUntil(() => !crawler.AlwaysCrawlIsRunning, 5000));
+            Assert.IsFalse(crawler.Watcher.IsStarted());
+            Assert.IsTrue(crawler.TakeBackgroundFailure());
+            Assert.IsFalse(crawler.TakeBackgroundFailure());
+            Assert.IsTrue(app.UserSettings.AlwaysCrawlMode);
+            Assert.IsFalse(crawler.CanStartCrawl);
+            crawler.StartAlwaysCrawl();
+            Assert.IsFalse(crawler.AlwaysCrawlIsRunning);
+            Fails(() => crawler.RunFullCrawlAsync(null).GetAwaiter().GetResult(), FailureKind.PendingReview);
+        }
+
+        [TestMethod]
+        public void SerializationFailureDoesNotSendAnything()
+        {
+            var manager = new Fake(directory);
+            var document = new Dictionary<string, object> { { "_key", "existing" } };
+            document["secret"] = document;
+            Fails(() => DocumentFileUpdate.StoreDocument(manager, document), FailureKind.Prepare);
+            CollectionAssert.AreEqual(new[] { "status" }, manager.Sent);
+            Assert.IsFalse(manager.RecoveryRequired);
         }
 
         [TestMethod]

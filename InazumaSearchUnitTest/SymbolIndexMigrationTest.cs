@@ -52,8 +52,30 @@ namespace InazumaSearchUnitTest
         [TestCleanup]
         public void Cleanup()
         {
-            if (_manager != null && _manager.Booting) _manager.CloseOnExit();
+            if (_manager != null && _manager.Booting)
+            {
+                if (_manager.RecoveryRequired) _manager.CloseOnExit();
+                else _manager.Shutdown();
+            }
             if (_directory != null && Directory.Exists(_directory)) Directory.Delete(_directory, true);
+        }
+
+        [TestMethod]
+        public void ManagedChildExitKeepsReviewFileAndPreventsNewProcess()
+        {
+            _manager.Shutdown();
+            _manager.Boot();
+            _manager.Proc.Kill();
+            Assert.IsTrue(_manager.Proc.WaitForExit(10000));
+            var failure = Assert.ThrowsException<InazumaSearch.Groonga.Exceptions.GroongaFailure>(
+                () => _manager.Select(Table.Documents));
+            Assert.AreEqual(InazumaSearch.Groonga.Exceptions.FailureKind.Exit, failure.Kind);
+            StringAssert.Contains(failure.Diagnostic, "pid=" + _manager.Proc.Id);
+            _manager.CloseOnExit();
+            var next = new FixtureManager(_directory);
+            var blocked = Assert.ThrowsException<InazumaSearch.Groonga.Exceptions.GroongaFailure>(() => next.Boot());
+            Assert.AreEqual(InazumaSearch.Groonga.Exceptions.FailureKind.PendingReview, blocked.Kind);
+            Assert.IsNull(next.Proc);
         }
 
         [TestMethod]

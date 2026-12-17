@@ -317,7 +317,15 @@ namespace InazumaSearch.Groonga
         {
             var rows = values as ICollection<T> ?? values.ToList();
             string response;
-            return (int)RunCommand("load", Options(options), JsonConvert.SerializeObject(rows), out response,
+            string json;
+            try { json = JsonConvert.SerializeObject(rows); }
+            catch (JsonException)
+            {
+                var failure = new Exceptions.GroongaFailure(Exceptions.FailureKind.Prepare);
+                RecordFailure(failure, "load", false);
+                throw failure;
+            }
+            return (int)RunCommand("load", Options(options), json, out response,
                 expectedCount: rows.Count);
         }
 

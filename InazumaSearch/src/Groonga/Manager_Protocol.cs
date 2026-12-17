@@ -17,6 +17,7 @@ namespace InazumaSearch.Groonga
         private string version = "unknown";
         private int stderrLines;
         public bool RecoveryRequired { get { return firstFailure != null; } }
+        internal string RecoveryGuidance { get { return firstFailure?.Guidance; } }
 
         internal void EnsureAvailable()
         {
@@ -28,12 +29,14 @@ namespace InazumaSearch.Groonga
         private void RecordFailure(GroongaFailure failure, string command, bool stop, int attempt = 1)
         {
             var error = failure as GroongaCommandError;
-            var code = error == null ? "unknown" : error.ReturnCode.ToString();
+            var code = error?.ReturnCode.ToString() ??
+                (failure.Kind == FailureKind.UnexpectedCount || failure.Kind == FailureKind.InvalidBody ? "0" : "unknown");
             int? pid = null, exit = null;
             try
             {
-                pid = Proc?.Id;
-                if (Proc != null && Proc.HasExited) exit = Proc.ExitCode;
+                var child = Proc;
+                pid = child?.Id;
+                if (child != null && child.HasExited) exit = child.ExitCode;
             }
             catch (InvalidOperationException) { }
             catch (System.ComponentModel.Win32Exception) { }
@@ -44,7 +47,18 @@ namespace InazumaSearch.Groonga
                 $"version={version} pid={pid} exit={exit} stderrLines={stderrLines} location={error?.HasLocation}";
             if (attempt == 2) failure.Diagnostic += " first=SharingViolation retry=failed";
             if (stop && firstFailure == null) firstFailure = failure;
-            Logger.Warn(failure.Message);
+            LogDiagnostic(failure.Message, true);
+        }
+
+        // 配布版のNLogはthrowExceptions=true。診断先の障害で初回例外を置き換えない。
+        private void LogDiagnostic(string message, bool warning = false)
+        {
+            try
+            {
+                if (warning) Logger.Warn(message);
+                else Logger.Info(message);
+            }
+            catch (Exception) { /* ログ出力失敗を同じロガーへ再送しない */ }
         }
 
         // 送受信、解析、更新可否の決定を同じ排他区間に収める。
@@ -54,7 +68,7 @@ namespace InazumaSearch.Groonga
             var line = rawLine ?? FormatCommand(name, options);
             if (line.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0)
             {
-                var failure = new GroongaFailure(FailureKind.Send);
+                var failure = new GroongaFailure(FailureKind.Prepare);
                 RecordFailure(failure, name, false);
                 throw failure;
             }
@@ -75,7 +89,7 @@ namespace InazumaSearch.Groonga
                         if (name == "select") ValidateSelect(body, options);
                         if (name == "delete" && (body.Type != JTokenType.Boolean || !(bool)body))
                             throw new GroongaFailure(FailureKind.InvalidBody);
-                        if (attempt == 2) Logger.Info("command=select retry=success first=SharingViolation");
+                        if (attempt == 2) LogDiagnostic("command=select retry=success first=SharingViolation");
                         return body;
                     }
                     catch (GroongaFailure failure)
@@ -109,7 +123,9 @@ namespace InazumaSearch.Groonga
             if (name == "quit") return 10000;
             if (name == "load" || name == "delete") return 30 * 60 * 1000;
             if (name == "status") return 120000;
-            if (name == "select" || name == "suggest") return 300000;
+            if (name != "column_create" && name != "io_flush" && name != "table_copy" &&
+                name != "column_copy" && name != "table_rename" && name != "table_remove" && name != "debug")
+                return 300000;
             return 24 * 60 * 60 * 1000;
         }
 
@@ -190,8 +206,10 @@ namespace InazumaSearch.Groonga
             if (sets == null || sets.Count < 1 + count) throw new GroongaFailure(FailureKind.InvalidBody);
             foreach (var set in sets)
             {
+                long hits;
                 if (!(set is JArray) || set.Count() < 2 || !(set[0] is JArray) || !set[0].Any() ||
-                    set[0][0].Type != JTokenType.Integer || !(set[1] is JArray) ||
+                    set[0][0].Type != JTokenType.Integer || !long.TryParse(set[0][0].ToString(), out hits) || hits < 0 ||
+                    !(set[1] is JArray) ||
                     set[1].Any(c => !(c is JArray) || c.Count() < 2) ||
                     set.Skip(2).Any(row => !(row is JArray) || row.Count() != set[1].Count()))
                     throw new GroongaFailure(FailureKind.InvalidBody);

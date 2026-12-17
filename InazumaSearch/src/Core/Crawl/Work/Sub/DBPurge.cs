@@ -77,8 +77,8 @@ namespace InazumaSearch.Core.Crawl.Work
                     // 削除直前に、ファイルが存在しないことを再確認 (対象ファイルパスの特定から削除の実行までに時間差があるため)
                     // ただし、ユーザー設定で登録されているどの検索対象フォルダとも一致しないパスの場合は
                     // 「設定から削除された検索対象フォルダ内に含まれているファイル」とみなし、ファイルが存在していても削除
-                    if (!File.Exists(path)
-                        || !targetFolderKeyPrefixes.Any(keyPrefix => key.StartsWith(keyPrefix)))
+                    if (!targetFolderKeyPrefixes.Any(keyPrefix => key.StartsWith(keyPrefix))
+                        || !File.Exists(path))
                     {
                         // 進捗を報告
                         ReportProgressLimitedFrequency(

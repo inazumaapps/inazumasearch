@@ -28,7 +28,8 @@ namespace InazumaSearch.Groonga
         /// <summary>
         /// 起動中フラグ
         /// </summary>
-        public bool Booting { get; protected set; }
+        public bool Booting { get { return booting; } protected set { booting = value; } }
+        private volatile bool booting;
 
         /// <summary>
         /// Groonga.exeのパス
@@ -82,6 +83,7 @@ namespace InazumaSearch.Groonga
                     // 障害発生後のディスク書き込みに頼らない。異常終了・競合時も再オープンしない。
                     System.IO.Directory.CreateDirectory(DBDirPath);
                     AcquireGuard();
+                    version = "unknown";
                     stderrLines = 0;
                     StartProcess();
                     Booting = true;
@@ -253,13 +255,13 @@ namespace InazumaSearch.Groonga
         internal void CloseOnExit()
         {
             try { Shutdown(); }
-            catch (GroongaFailure ex) { Logger.Warn(ex.Message); }
+            catch (GroongaFailure ex) { LogDiagnostic(ex.Message, true); }
         }
 
         private void Proc_ErrorDataReceived(object sender, DataReceivedEventArgs e)
         {
             if (e.Data != null && ReferenceEquals(sender, Proc) && Interlocked.Increment(ref stderrLines) == 1)
-                Logger.Debug("Groonga stderr received (content omitted)");
+                LogDiagnostic("Groonga stderr received (content omitted)");
         }
 
         /// <summary>

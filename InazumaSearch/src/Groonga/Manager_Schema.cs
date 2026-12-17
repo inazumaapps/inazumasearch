@@ -215,28 +215,35 @@ namespace InazumaSearch.Groonga
             if (nextSchemaVer == 2)
             {
 
-                // サジェスト用の学習用テーブルを初期化
-                Shutdown();
-                var psi = new ProcessStartInfo(Path.Combine(GroongaDirPath, "groonga-suggest-create-dataset.exe"), string.Format("\"{0}\" query", DBPath))
+                // 外部ツールも同じDBを開くので、終了を確認するまで排他と確認ファイルを維持する。
+                lock (Locker)
                 {
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-                // 外部ツールがDBを閉じる前に再オープンしない。
-                AcquireGuard();
-                using (var tool = Process.Start(psi))
-                {
-                    if (!tool.WaitForExit(120000) || tool.ExitCode != 0)
+                    Shutdown();
+                    try
                     {
-                        var failure = new Exceptions.GroongaFailure(Exceptions.FailureKind.Exit);
+                        AcquireGuard();
+                        var psi = new ProcessStartInfo(Path.Combine(GroongaDirPath, "groonga-suggest-create-dataset.exe"),
+                            string.Format("\"{0}\" query", DBPath)) { UseShellExecute = false, CreateNoWindow = true };
+                        using (var tool = Process.Start(psi))
+                        {
+                            if (!tool.WaitForExit(120000) || tool.ExitCode != 0)
+                            {
+                                var failure = new Exceptions.GroongaFailure(Exceptions.FailureKind.Exit);
+                                RecordFailure(failure, "dataset", true);
+                                throw failure;
+                            }
+                        }
+                        System.IO.File.Delete(guardPath);
+                        guardPath = null;
+                    }
+                    catch (System.Exception ex) when (IsProcessError(ex))
+                    {
+                        var failure = new Exceptions.GroongaFailure(Exceptions.FailureKind.Start);
                         RecordFailure(failure, "dataset", true);
                         throw failure;
                     }
+                    Boot();
                 }
-                File.Delete(guardPath);
-                guardPath = null;
-                Boot();
-
             }
 
             #endregion
