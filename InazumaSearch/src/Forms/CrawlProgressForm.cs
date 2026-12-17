@@ -93,7 +93,7 @@ namespace InazumaSearch.Forms
                 }
                 try
                 {
-                    if (App.UserSettings.AlwaysCrawlMode && !App.Crawler.AlwaysCrawlIsRunning
+                    if (App.Crawler.CanStartCrawl && App.UserSettings.AlwaysCrawlMode && !App.Crawler.AlwaysCrawlIsRunning
                         && !App.Crawler.ManualCrawlIsRunning)
                         App.Crawler.StartAlwaysCrawl();
                 }

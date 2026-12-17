@@ -1,6 +1,5 @@
 ﻿using System.Collections.Generic;
-using System.Text;
-using InazumaSearch.Groonga.Exceptions;
+using System.Linq;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -8,30 +7,32 @@ namespace InazumaSearch.Groonga
 {
     public partial class Manager
     {
-        protected object Locker = new object();
+        protected readonly object Locker = new object();
+
+        private static IDictionary<string, object> Options(object opts)
+        {
+            return opts == null ? null : opts.GetType().GetProperties().ToDictionary(p => p.Name, p => p.GetValue(opts));
+        }
 
         /// <summary>
         /// Groongaに対してコマンドを発行し、結果を文字列で取得 (optsをobjectで指定)
         /// </summary>
         public string ExecuteCommandAsString(string commandName, object opts = null, string input = null)
         {
-            // objectをDictionaryに変換
-            var optDict = new Dictionary<string, object>();
-            if (opts != null)
-            {
-                foreach (var prop in opts.GetType().GetProperties())
-                {
-                    optDict[prop.Name] = prop.GetValue(opts);
-                }
-            }
-
-            return ExecuteCommandAsStringByDict(commandName, optDict, input);
+            return ExecuteCommandAsStringByDict(commandName, Options(opts), input);
         }
 
         /// <summary>
         /// Groongaに対してコマンドを発行し、結果を文字列で取得
         /// </summary>
         public string ExecuteCommandAsStringByDict(string commandName, IDictionary<string, object> opts = null, string input = null)
+        {
+            string response;
+            RunCommand(commandName, opts, input, out response);
+            return response;
+        }
+
+        private static string FormatCommand(string commandName, IDictionary<string, object> opts)
         {
             var tokens = new List<string>
             {
@@ -48,11 +49,7 @@ namespace InazumaSearch.Groonga
                     }
                 }
             }
-            Logger.Debug(string.Join(" ", tokens));
-            var cmdStr = string.Join(" ", tokens);
-
-
-            return ExecuteCommandLineAsString(cmdStr, input);
+            return string.Join(" ", tokens);
         }
 
         /// <summary>
@@ -60,17 +57,7 @@ namespace InazumaSearch.Groonga
         /// </summary>
         public JToken ExecuteCommand(string commandName, object opts = null, string input = null)
         {
-            // objectをDictionaryに変換
-            var optDict = new Dictionary<string, object>();
-            if (opts != null)
-            {
-                foreach (var prop in opts.GetType().GetProperties())
-                {
-                    optDict[prop.Name] = prop.GetValue(opts);
-                }
-            }
-
-            return ExecuteCommandByDict(commandName, optDict, input);
+            return ExecuteCommandByDict(commandName, Options(opts), input);
         }
 
         /// <summary>
@@ -78,85 +65,16 @@ namespace InazumaSearch.Groonga
         /// </summary>
         public JToken ExecuteCommandByDict(string commandName, IDictionary<string, object> opts = null, string input = null)
         {
-            var res = ExecuteCommandAsStringByDict(commandName, opts, input);
-            var parsedRes = (JArray)JsonConvert.DeserializeObject(res);
-
-            if (res.Length > 1000)
-            {
-                Logger.Debug(res.Substring(0, 1000) + " ...");
-            }
-            else
-            {
-                Logger.Debug(res);
-            }
-
-            var header = (JArray)parsedRes[0];
-            JToken body = null;
-            if (parsedRes.Count >= 2)
-            {
-                body = parsedRes[1];
-            }
-
-            // 結果の解析
-            var returnCode = (int)header[0];
-            var unitTimeWhenCommandIsStarted = header[1];
-            var elapsedTime = header[2];
-
-            if (returnCode == 0) // 成功
-            {
-                return body;
-            }
-            else
-            {
-                var errorMessage = (string)header[3];
-                if (parsedRes.Count >= 5)
-                {
-                    var errorLocation = header[4];
-                }
-                // 失敗
-                throw new GroongaCommandError(returnCode, errorMessage);
-            }
-
+            string response;
+            return RunCommand(commandName, opts, input, out response);
         }
 
-        /// <summary>
-        /// Groongaに対して文字列形式で渡したコマンドを発行し、結果を文字列で取得
-        /// </summary>
         public string ExecuteCommandLineAsString(string commandLine, string input = null)
         {
-            var groongaEnc = Encoding.UTF8;
-            var cmdBytes = groongaEnc.GetBytes(commandLine);
-
-            // コマンドの発行は、プロセスの標準入出力を使用するため、クリティカルセクション内で実行
-            // (他スレッドからのアクセスを避ける)
-
-            string res = null;
-            lock (Locker)
-            {
-                Proc.StandardInput.BaseStream.Write(cmdBytes, 0, cmdBytes.Length);
-                Proc.StandardInput.WriteLine();
-
-                if (input != null)
-                {
-                    if (input.Length > 500)
-                    {
-                        Logger.Debug(input.Substring(0, 500) + "..");
-                    }
-                    else
-                    {
-                        Logger.Debug(input.Replace("\\", ""));
-                    }
-                    var bytes = groongaEnc.GetBytes(input);
-                    Proc.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
-                    Proc.StandardInput.WriteLine();
-                }
-
-                res = Proc.StandardOutput.ReadLine();
-            }
-
-            return res;
+            string response;
+            RunCommand("debug", null, input, out response, rawLine: commandLine);
+            return response;
         }
-
 
         public bool TableCreate(
               string name
@@ -369,8 +287,7 @@ namespace InazumaSearch.Groonga
                 ,
                 ifexists = ifExists
             };
-            var obj = ExecuteCommand("load", opts, JsonConvert.SerializeObject(values));
-            return (int)obj;
+            return LoadRows(opts, values);
 
         }
 
@@ -392,9 +309,16 @@ namespace InazumaSearch.Groonga
                 ,
                 ifexists = ifExists
             };
-            var obj = ExecuteCommand("load", opts, JsonConvert.SerializeObject(values));
-            return (int)obj;
+            return LoadRows(opts, values);
 
+        }
+
+        private int LoadRows<T>(object options, IEnumerable<T> values)
+        {
+            var rows = values as ICollection<T> ?? values.ToList();
+            string response;
+            return (int)RunCommand("load", Options(options), JsonConvert.SerializeObject(rows), out response,
+                expectedCount: rows.Count);
         }
 
         public bool Delete(

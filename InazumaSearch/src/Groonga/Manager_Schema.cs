@@ -222,7 +222,19 @@ namespace InazumaSearch.Groonga
                     UseShellExecute = false,
                     CreateNoWindow = true
                 };
-                Process.Start(psi);
+                // 外部ツールがDBを閉じる前に再オープンしない。
+                AcquireGuard();
+                using (var tool = Process.Start(psi))
+                {
+                    if (!tool.WaitForExit(120000) || tool.ExitCode != 0)
+                    {
+                        var failure = new Exceptions.GroongaFailure(Exceptions.FailureKind.Exit);
+                        RecordFailure(failure, "dataset", true);
+                        throw failure;
+                    }
+                }
+                File.Delete(guardPath);
+                guardPath = null;
                 Boot();
 
             }
@@ -336,7 +348,11 @@ namespace InazumaSearch.Groonga
                 catch
                 {
                     // 更新失敗時は、確定済みのバージョンに対応する索引へ復旧する
-                    RecoverSymbolIndexMigration();
+                    if (!RecoveryRequired)
+                    {
+                        try { RecoverSymbolIndexMigration(); }
+                        catch (System.Exception recovery) { Logger.Warn(recovery, "索引の復旧に失敗しました。"); }
+                    }
                     throw;
                 }
 
@@ -347,6 +363,7 @@ namespace InazumaSearch.Groonga
                 }
                 catch (System.Exception ex)
                 {
+                    if (RecoveryRequired) throw;
                     Logger.Warn(ex, "更新済み索引の退避データを削除できませんでした。次回起動時に再試行します。");
                 }
             }

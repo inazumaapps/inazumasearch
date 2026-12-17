@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using Alphaleonis.Win32.Filesystem;
-using InazumaSearch.Groonga.Exceptions;
 using Microsoft.WindowsAPICodePack.Shell;
 
 namespace InazumaSearch.Core.Crawl.Work
@@ -187,6 +186,11 @@ namespace InazumaSearch.Core.Crawl.Work
             InsertCoolTime(50);
         }
 
+        internal static void StoreDocument(Groonga.Manager manager, IDictionary<string, object> document)
+        {
+            manager.Load(new[] { document }, Table.Documents);
+        }
+
         /// <summary>
         /// 登録メイン処理
         /// </summary>
@@ -226,6 +230,7 @@ namespace InazumaSearch.Core.Crawl.Work
             crawlResult.FoundTargetFilePathSet.Add(FilePath);
             var key = Util.MakeDocumentFileKey(FilePath);
 
+            _app.GM.EnsureAvailable();
             // ファイルがすでに登録されていて、日付もサイズも変わっていなければスキップ
             if (AlreadyDBRecordMap.ContainsKey(key))
             {
@@ -352,58 +357,9 @@ namespace InazumaSearch.Core.Crawl.Work
                                 { Column.Documents.APPLICATION_PATCH_VERSION_ON_UPDATED, appVer.Patch },
                             };
 
-            Logger.Trace($"Store to groonga DB");
-            try
-            {
-                try
-                {
-                    _app.GM.Load(new[] { obj }, Table.Documents);
-                }
-                catch (GroongaCommandError ex)
-                {
-
-                    if (ex.ReturnCode == Groonga.CommandReturnCode.GRN_NO_MEMORY_AVAILABLE)
-                    {
-                        // メモリ不足の場合、Groongaを再起動してもう一度取込を試みる
-                        // それでも同じエラーが発生した場合は改めてスロー
-                        Logger.Warn(ex);
-                        Logger.Debug("Groonga Reboot");
-                        _app.GM.Reboot();
-                        _app.GM.Load(new[] { obj }, Table.Documents);
-                    }
-                    else
-                    {
-                        throw;
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Logger.Warn(ex);
-
-                // 例外が発生した場合は、その文書の削除を試みる
-                _app.GM.Delete(Table.Documents, key);
-
-                // 登録失敗
-                string errorMessage;
-                if (ex is GroongaCommandError && ((GroongaCommandError)ex).ReturnCode == Groonga.CommandReturnCode.GRN_NO_MEMORY_AVAILABLE)
-                {
-                    errorMessage = $"ファイルの文書DB登録処理でメモリ不足エラーが発生しました。対象のファイルサイズが大きすぎる可能性があります。";
-                }
-                else
-                {
-                    errorMessage = $"ファイルの文書DB登録処理でエラーが発生しました。";
-                }
-
-                return new UpdateResult(UpdateResult.ResultType.Failed)
-                {
-                    ErrorMessage = errorMessage,
-                    ErrorFilePath = FilePath,
-                    ErrorFileSize = _app.TryGetFileSize(FilePath),
-                    InnerException = ex
-                };
-
-            }
+            // 反映件数の検証もManagerの排他区間内で行う。部分反映の可能性が
+            // あるため、失敗時は再送・削除せず、そのままクロールを中断する。
+            StoreDocument(_app.GM, obj);
 
             Thread.Sleep(0); // 他のスレッドに処理を渡す
 

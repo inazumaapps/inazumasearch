@@ -47,6 +47,7 @@ namespace InazumaSearch.Core.Crawl.Work
             IProgress<ProgressState> progress = null
         )
         {
+            _app.GM.EnsureAvailable();
             Logger.Info("DB内の不要な文書データを一括削除");
             var lastCoolTimeEnd = DateTime.Now;
 
