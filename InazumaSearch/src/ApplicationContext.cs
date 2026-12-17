@@ -36,7 +36,7 @@ namespace InazumaSearch
             try { bootSuccess = app.Boot(); }
             catch (Groonga.Exceptions.GroongaFailure ex)
             {
-                Core.Util.ShowErrorMessage(ex.Message);
+                Core.Util.ShowErrorMessage(ex.Guidance);
                 bootSuccess = false;
             }
             if (!bootSuccess)

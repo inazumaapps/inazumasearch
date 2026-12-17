@@ -42,13 +42,14 @@ namespace InazumaSearch.Groonga
                 command = "other";
             failure.Diagnostic = $"command={command} stage={failure.Kind} attempt={attempt} code={code} " +
                 $"version={version} pid={pid} exit={exit} stderrLines={stderrLines} location={error?.HasLocation}";
+            if (attempt == 2) failure.Diagnostic += " first=SharingViolation retry=failed";
             if (stop && firstFailure == null) firstFailure = failure;
             Logger.Warn(failure.Message);
         }
 
         // 送受信、解析、更新可否の決定を同じ排他区間に収める。
         private JToken RunCommand(string name, IDictionary<string, object> options, string input,
-            out string response, int? expectedCount = null, string rawLine = null)
+            out string response, int? expectedCount = null, string rawLine = null, bool retryReadOnly = false)
         {
             var line = rawLine ?? FormatCommand(name, options);
             if (line.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0)
@@ -61,32 +62,45 @@ namespace InazumaSearch.Groonga
             lock (Locker)
             {
                 EnsureAvailable();
-                try
+                for (var attempt = 1; ; attempt++)
                 {
                     try
                     {
-                        if (Exited) throw new GroongaFailure(FailureKind.Exit);
+                        EnsureConnected();
+                        response = Exchange(line, input, TimeoutFor(name));
+                        var body = Parse(response);
+                        if (expectedCount.HasValue && (body.Type != JTokenType.Integer ||
+                            !body.Equals(new JValue((long)expectedCount.Value))))
+                            throw new GroongaFailure(FailureKind.UnexpectedCount);
+                        if (name == "select") ValidateSelect(body, options);
+                        if (name == "delete" && (body.Type != JTokenType.Boolean || !(bool)body))
+                            throw new GroongaFailure(FailureKind.InvalidBody);
+                        if (attempt == 2) Logger.Info("command=select retry=success first=SharingViolation");
+                        return body;
                     }
-                    catch (Exception ex) when (IsProcessError(ex)) { throw new GroongaFailure(FailureKind.Exit); }
-                    response = Exchange(line, input, TimeoutFor(name));
-                    var body = Parse(response);
-                    if (expectedCount.HasValue && (body.Type != JTokenType.Integer ||
-                        !body.Equals(new JValue((long)expectedCount.Value))))
-                        throw new GroongaFailure(FailureKind.UnexpectedCount);
-                    if (name == "select") ValidateSelect(body, options);
-                    if (name == "delete" && (body.Type != JTokenType.Boolean || !(bool)body))
-                        throw new GroongaFailure(FailureKind.InvalidBody);
-                    return body;
-                }
-                catch (GroongaFailure failure)
-                {
-                    // load は -35 でも適用前とは限らない。応答断時は読み取りでも接続を隔離する。
-                    var stop = !(failure is GroongaCommandError) || name == "load" || name == "delete" ||
-                        failure.Kind == FailureKind.Corrupt || failure.Kind == FailureKind.BodyDecompression;
-                    RecordFailure(failure, name, stop);
-                    throw;
+                    catch (GroongaFailure failure)
+                    {
+                        // load は -35 でも適用前とは限らない。応答断時は読み取りでも接続を隔離する。
+                        var stop = !(failure is GroongaCommandError) || name == "load" || name == "delete" ||
+                            failure.Kind == FailureKind.Corrupt || failure.Kind == FailureKind.BodyDecompression;
+                        RecordFailure(failure, name, stop, attempt);
+                        if (stop || attempt != 1 || !retryReadOnly || name != "select" ||
+                            failure.Kind != FailureKind.SharingViolation) throw;
+                        // 同じ子の正常なエラー応答だけを対象にし、再送直前にも生存を確認する。
+                        Thread.Sleep(100);
+                    }
                 }
             }
+        }
+
+        private void EnsureConnected()
+        {
+            try
+            {
+                if (!Exited) return;
+            }
+            catch (Exception ex) when (IsProcessError(ex)) { }
+            throw new GroongaFailure(FailureKind.Exit);
         }
 
         internal virtual int TimeoutFor(string name)

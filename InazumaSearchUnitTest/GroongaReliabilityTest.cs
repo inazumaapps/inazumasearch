@@ -5,6 +5,8 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using InazumaSearch.Core;
+using InazumaSearch.Forms;
+using Newtonsoft.Json.Linq;
 using InazumaSearch.Core.Crawl;
 using InazumaSearch.Core.Crawl.Work;
 using InazumaSearch.Groonga;
@@ -57,6 +59,11 @@ namespace InazumaSearchUnitTest
 
         private class TestApp : Application
         {
+            // 汎用終了処理へ流れた例外はテスト自体を失敗させる。
+            public override T ExecuteInExceptionCatcher<T>(Func<T> action) { return action(); }
+
+            public override string ThumbnailDirPath { get { return GM.DBDirPath; } }
+
             internal TestApp(Manager manager)
             {
                 GM = manager;
@@ -64,6 +71,171 @@ namespace InazumaSearchUnitTest
                 UserSettings = new UserSetting.Store(null);
                 Crawler = new Crawler(this);
             }
+        }
+
+        private sealed class TestApi : BrowserForm.CefAsyncApi
+        {
+            public string Notice;
+            internal TestApi(Manager manager) { App = new TestApp(manager); }
+            internal override void ReportFailure(string message) { Notice = message; }
+        }
+
+        private const string Busy = "[[-1,1,0,\"secret system error[32]\"]]";
+        private const string Syntax = "[[-63,1,0,\"secret\"]]";
+        private const string Body = "[[-79,1,0,\"[Documents.body] failed to decompress secret\"]]";
+        private static Dictionary<string, object> Query()
+        {
+            return new Dictionary<string, object>
+            {
+                { "keyword", "secret" }, { "folderPath", null }, { "fileName", null },
+                { "excludingFileName", null }, { "body", null }, { "updated", null }
+            };
+        }
+
+        [DataTestMethod]
+        [DataRow(Body, "文書本文", true)]
+        [DataRow(Corrupt, "破損", true)]
+        [DataRow("[[-79,1,0,\"compress secret\"]]", "圧縮データ", false)]
+        [DataRow(Syntax, "検索語", false)]
+        [DataRow("[[-22,1,0,\"secret\"]]", "診断ログ", false)]
+        [DataRow("[[-1,1,0,\"system error[320]\"]]", "診断ログ", false)]
+        public void SearchShowsClassifiedFailure(string response, string text, bool blocked)
+        {
+            var manager = new Fake(directory, response);
+            var api = new TestApi(manager);
+            Assert.IsNull(api.Search(Query()));
+            StringAssert.Contains(api.Notice, text);
+            Assert.AreEqual(text == "検索語", api.Notice.Contains("検索語"));
+            Assert.IsFalse(api.Notice.Contains("secret"));
+            Assert.AreEqual(blocked, manager.RecoveryRequired);
+            if (response.Contains("320")) Assert.AreEqual(2, manager.Sent.Count);
+            api.Notice = null;
+            Assert.IsNull(api.Search(Query(), ignoreError: true));
+            Assert.IsNull(api.Notice);
+        }
+
+        [DataTestMethod]
+        [DataRow(Corrupt, "破損")]
+        [DataRow(Body, "文書本文")]
+        [DataRow(null, "応答")]
+        public void ProbeReportsItsOwnFailure(string response, string reason)
+        {
+            var manager = new Fake(directory);
+            var replies = new Queue<string>(new[] { Syntax, response });
+            manager.Reply = replies.Dequeue;
+            var api = new TestApi(manager);
+            Assert.IsNull(api.Search(Query()));
+            StringAssert.Contains(api.Notice, reason);
+            Assert.IsFalse(api.Notice.Contains("検索語"));
+        }
+
+        [TestMethod]
+        public void BusyReadRetriesOnceWithoutRelearning()
+        {
+            var manager = new Fake(directory);
+            var replies = new Queue<string>(new[] { One, Busy, Busy });
+            manager.Reply = replies.Dequeue;
+            var api = new TestApi(manager);
+            Assert.IsNull(api.Search(Query(), learning: true));
+            StringAssert.Contains(api.Notice, "使用中のプロセス");
+            Assert.IsFalse(api.Notice.Contains("破損"));
+            Assert.AreEqual(1, manager.Sent.Count(s => s.StartsWith("load")));
+            Assert.AreEqual(2, manager.Sent.Count(s => s.StartsWith("select")));
+            Assert.IsFalse(manager.RecoveryRequired);
+        }
+
+        [TestMethod]
+        public void TransientSharingViolationReturnsRealZeroHitsAfterOneLearningWrite()
+        {
+            var manager = new Fake(directory);
+            var replies = new Queue<string>(new[] { One, Busy, "[[0,1,0],[[[0],[]],[[0],[]],[[0],[]]]]" });
+            manager.Reply = replies.Dequeue;
+            var api = new TestApi(manager);
+            var response = JObject.Parse(api.Search(Query(), learning: true));
+            Assert.AreEqual(0L, (long)response["nHits"]);
+            Assert.AreEqual(1, manager.Sent.Count(s => s.StartsWith("load")));
+            Assert.AreEqual(2, manager.Sent.Count(s => s.StartsWith("select")));
+            Assert.IsNull(api.Notice);
+        }
+
+        [TestMethod]
+        public void LearningFailureIsNotResubmitted()
+        {
+            var manager = new Fake(directory, null);
+            var api = new TestApi(manager);
+            api.AddUserInputLog(DateTime.Now, "secret");
+            Assert.IsNull(api.Search(Query(), learning: true));
+            StringAssert.Contains(api.Notice, "学習");
+            Assert.IsNull(api.Search(Query(), learning: true));
+            Assert.AreEqual(1, manager.Sent.Count(s => s.StartsWith("load")));
+            Assert.AreEqual(0, api.UserInputLogs.Count);
+        }
+
+        [TestMethod]
+        public void ChildExitBetweenAttemptsStopsRetry()
+        {
+            var manager = new Fake(directory);
+            manager.Reply = () => { manager.Dead = true; return Busy; };
+            var error = Fails(() => manager.Select(Table.Documents, retryReadOnly: true), FailureKind.Exit);
+            StringAssert.Contains(error.Diagnostic, "first=SharingViolation retry=failed");
+            Assert.AreEqual(1, manager.Sent.Count(s => s.StartsWith("select")));
+        }
+
+        [TestMethod]
+        public void TransientSharingViolationRecovers()
+        {
+            var manager = new Fake(directory);
+            var replies = new Queue<string>(new[] { Busy, Empty });
+            manager.Reply = replies.Dequeue;
+            Assert.AreEqual(0L, manager.Select(Table.Documents, retryReadOnly: true).SearchResult.NHits);
+            Assert.AreEqual(0, replies.Count);
+            Assert.IsFalse(manager.RecoveryRequired);
+        }
+
+        [TestMethod]
+        public void ArbitrarySelectAndLoadAreNeverRetried()
+        {
+            var manager = new Fake(directory, Busy);
+            Fails(() => manager.Select(Table.Documents), FailureKind.SharingViolation);
+            Fails(() => manager.Select(Table.Documents, scorer: "x=1", retryReadOnly: true), FailureKind.SharingViolation);
+            Fails(() => Load(manager), FailureKind.SharingViolation);
+            Assert.AreEqual(2, manager.Sent.Count(s => s.StartsWith("select")));
+            Assert.AreEqual(1, manager.Sent.Count(s => s.StartsWith("load")));
+            Assert.IsTrue(manager.RecoveryRequired);
+        }
+
+        [TestMethod]
+        public void EofPreservesFoldersWithUnknownCounts()
+        {
+            var manager = new Fake(directory, null);
+            var api = new TestApi(manager);
+            foreach (var name in new[] { "one", "two" })
+                api.App.UserSettings.TargetFolders.Add(new UserSetting.TargetFolder { Path = name });
+            var data = JObject.Parse(api.SearchTargetDirectories());
+            Assert.AreEqual(2, data["targetDirectories"].Count());
+            Assert.IsTrue(data["fileCounts"].Values().All(x => x.Type == JTokenType.Null));
+            StringAssert.Contains((string)data["errorMessage"], "文書数");
+            Assert.AreEqual(1, manager.Sent.Count(s => s.StartsWith("select")));
+        }
+
+        [TestMethod]
+        public void HighlightDistinguishesNoMatchAndUnavailableBody()
+        {
+            var manager = new Fake(directory, Empty);
+            var api = new TestApi(manager);
+            Assert.AreEqual("null", api.GetHighlightedBody("key", "secret", null));
+            manager.Reply = () => Body;
+            var data = JObject.Parse(api.GetHighlightedBody("key", "secret", null));
+            StringAssert.Contains((string)data["errorMessage"], "文書本文");
+        }
+
+        [TestMethod]
+        public void UnknownCommandErrorIsNotHidden()
+        {
+            var manager = new Fake(directory, "[[-999,1,0,\"secret\"]]");
+            var api = new TestApi(manager);
+            Fails(() => api.Search(Query()), FailureKind.Command);
+            Assert.IsNull(api.Notice);
         }
 
         private static int Load(Manager manager)

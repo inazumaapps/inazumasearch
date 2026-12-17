@@ -16,6 +16,50 @@ namespace InazumaSearch.Groonga.Exceptions
         public string Diagnostic { get; internal set; }
         public override string Message { get { return base.Message + " (" + Kind + ") " + Diagnostic; } }
 
+        // 想定外のリターンコードやプログラム例外は、既存の例外処理へ渡す。
+        public bool IsExpected
+        {
+            get
+            {
+                if (Kind != FailureKind.Command) return true;
+                var error = (GroongaCommandError)this;
+                return error.ReturnCode == -1 || error.ReturnCode == CommandReturnCode.GRN_SYNTAX_ERROR ||
+                    error.ReturnCode == CommandReturnCode.GRN_INVALID_ARGUMENT ||
+                    error.ReturnCode == CommandReturnCode.GRN_NO_MEMORY_AVAILABLE;
+            }
+        }
+
+        public string Guidance
+        {
+            get
+            {
+                const string protect = "更新を停止しました。アプリを終了し、DB一式と設定を退避してから、コピー上で状態を確認してください。";
+                switch (Kind)
+                {
+                    case FailureKind.Corrupt:
+                        return "Groonga がファイルの破損を報告しました（-53）。" + protect;
+                    case FailureKind.BodyDecompression:
+                        return "保存済みの文書本文を展開できません（-79）。" + protect;
+                    case FailureKind.Compression:
+                        return "圧縮データの処理に失敗しました（-79）。DBと設定を退避し、圧縮データの状態を確認してください。";
+                    case FailureKind.SharingViolation:
+                        return "Windows の共有違反です。DB保存先を使用中のプロセスを調べ、競合を解消してください。";
+                    case FailureKind.PendingReview:
+                        return "DBが使用中か、前回の処理結果が未確認です。他のGroongaが停止しているか確認してください。" + protect;
+                    case FailureKind.Command:
+                        return "Groonga がエラーを返しました。診断ログを確認してください。";
+                    case FailureKind.Stopped:
+                        return "検索DBが停止中です。DBの移動や更新が完了してから再度お試しください。";
+                    case FailureKind.UnexpectedCount:
+                        return "登録件数が一致せず、更新結果を確認できません。" + protect;
+                    case FailureKind.Start:
+                        return "検索DBを起動できません。保存先の権限と空き容量を確認してください。";
+                    default:
+                        return "検索DBから正常な応答を確認できません。" + protect;
+                }
+            }
+        }
+
         internal GroongaFailure(FailureKind kind)
             : base("検索データベースの処理に失敗しました。DBと設定を退避し、状態を確認してください。")
         {

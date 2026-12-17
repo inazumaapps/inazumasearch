@@ -55,7 +55,7 @@ function addFolder(path, label, pathHash, fileCount, ignoreSettingCount) {
     var $newItem = $('.folder-item.cloning-base').clone().removeClass('cloning-base');
     $newItem.attr('data-path-hash', pathHash);
     $newItem.find('.path').text(path);
-    $newItem.find('.file-count').text(fileCount);
+    $newItem.find('.file-count').text(fileCount ?? '取得不能');
     $newItem.find('.ignore-setting-count').text(ignoreSettingCount);
     var id = "FOLDER-ITEM-INPUT-" + idNumber.toString();
     $newItem.find('.folder-label-col input').val(label).attr('id', id);
@@ -69,17 +69,24 @@ function addFolder(path, label, pathHash, fileCount, ignoreSettingCount) {
     M.updateTextFields();
 }
 
+let lastCountError = null;
+function showCountError(message) {
+    if (message && message !== lastCountError) api.showErrorMessage(message);
+    lastCountError = message;
+}
+
 // 登録済み文書数、無視設定数のカウントを更新する（非同期に実行）
 function updateCountsAsync() {
     asyncApi.searchTargetDirectories().then(function (json) {
         var data = JSON.parse(json);
         if (data) {
+            showCountError(data.errorMessage);
             for (dir of data.targetDirectories) {
                 // パスが一致する項目を探す
                 var $matchedItem = $('.folder-item[data-path-hash="' + data.pathHashes[dir.Path] + '"]')
 
                 // 文書数、無視設定数を更新
-                $matchedItem.find('.file-count').text(data.fileCounts[dir.Path]);
+                $matchedItem.find('.file-count').text(data.fileCounts[dir.Path] ?? '取得不能');
                 $matchedItem.find('.ignore-setting-count').text(data.ignoreSettingCounts[dir.Path]);
             }
         }
@@ -202,6 +209,7 @@ $(function () {
     asyncApi.searchTargetDirectories().then(function (json) {
         var data = JSON.parse(json);
         if (data) {
+            showCountError(data.errorMessage);
             for (dir of data.targetDirectories) {
                 addFolder(dir.Path, dir.Label, data.pathHashes[dir.Path], data.fileCounts[dir.Path], data.ignoreSettingCounts[dir.Path]);
             }

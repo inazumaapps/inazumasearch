@@ -436,6 +436,7 @@ namespace InazumaSearch.Groonga
             , string[] sortKeys = null
             , string[] drilldownSortKeys = null
             , IEnumerable<DynamicColumn> columns = null
+            , bool retryReadOnly = false
         )
         {
             var opts = new Dictionary<string, object>
@@ -466,7 +467,10 @@ namespace InazumaSearch.Groonga
                 }
             }
 
-            var selectRes = ExecuteCommandByDict("select", opts);
+            // 読み取り専用と確認した呼び出し元だけが明示する。汎用コマンドには適用しない。
+            string response;
+            var selectRes = RunCommand("select", opts, null, out response,
+                retryReadOnly: retryReadOnly && scorer == null);
             var array = (JArray)selectRes;
 
             // メイン検索結果を格納
