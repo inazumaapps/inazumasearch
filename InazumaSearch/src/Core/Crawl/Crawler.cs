@@ -206,6 +206,40 @@ namespace InazumaSearch.Core.Crawl
             }
         }
 
+        internal virtual FileWatcher CreateFileWatcher()
+        {
+            return new FileWatcher(Logger, App.UserSettings.TargetFolders.Select(f => f.Path).OrderBy(p => p).ToList());
+        }
+
+        // 常駐ワーカーからのみ呼ぶ。通常のワークや初回走査の結果とは共有しない。
+        private void ReconcileRenames(FileWatcher watcher, Dictionary<string, DateTime> scheduled, CancellationToken token)
+        {
+            foreach (var root in watcher.TakePendingRenameRoots())
+            {
+                if (!scheduled.ContainsKey(root)) scheduled.Add(root, DateTime.MinValue);
+            }
+
+            var now = DateTime.UtcNow;
+            foreach (var root in scheduled.Where(pair => pair.Value <= now).Select(pair => pair.Key).ToArray())
+            {
+                token.ThrowIfCancellationRequested();
+                scheduled.Remove(root);
+                if (!App.GetCrawlTargetDirPaths(null).Contains(root, StringComparer.OrdinalIgnoreCase)) continue;
+
+                try
+                {
+                    Logger.Info("改名通知の再照合 - {0}", root);
+                    new Work.RenameReconciliation(App, root).Execute(new Stack<IWork>(), new Result(), token, AlwaysCrawlProgress);
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex)
+                {
+                    scheduled[root] = DateTime.UtcNow.AddSeconds(30);
+                    Logger.Warn(ex, "改名通知の再照合に失敗。30秒後に再試行 - {0}", root);
+                }
+            }
+        }
+
         protected virtual void ExecuteAlwaysCrawl(Result res, CancellationTokenSource ctSource)
         {
             Logger.Info("常駐クロール開始");
@@ -213,8 +247,8 @@ namespace InazumaSearch.Core.Crawl
             // 開始を報告
             ((IProgress<ProgressState>)AlwaysCrawlProgress).Report(new ProgressState() { CurrentStep = ProgressState.Step.AlwaysCrawlBegin });
 
-            // ファイル監視オブジェクトを生成
-            var watchers = new List<System.IO.FileSystemWatcher>();
+            var scheduled = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+            var renamePoll = System.Diagnostics.Stopwatch.StartNew();
 
             // ワークスタックを初期化
             var workStack = new Stack<IWork>();
@@ -224,7 +258,7 @@ namespace InazumaSearch.Core.Crawl
             workStack.Push(new Work.ManualCrawl(App, isBackgroundCrawl: true));
 
             // ファイル監視オブジェクト生成
-            var fileWatcher = new FileWatcher(Logger, App.UserSettings.TargetFolders.Select(f => f.Path).OrderBy(p => p).ToList());
+            var fileWatcher = CreateFileWatcher();
 
             // メイン処理
             try
@@ -237,11 +271,20 @@ namespace InazumaSearch.Core.Crawl
 
                 while (true)
                 {
+                    // 通常通知が途切れなくても、ワークの合間に一定間隔で保留分を処理する。
+                    if (renamePoll.ElapsedMilliseconds >= 1000)
+                    {
+                        ReconcileRenames(fileWatcher, scheduled, ctSource.Token);
+                        renamePoll.Restart();
+                    }
+
                     // ファイル変更イベントがあれば、対応するワークを生成
                     if (fileWatcher.EventQueue.Count >= 1)
                     {
-                        while (fileWatcher.EventQueue.Count >= 1)
+                        // 処理中に追加された通知は次のループに回す。
+                        for (var count = fileWatcher.EventQueue.Count; count > 0; count--)
                         {
+                            ctSource.Token.ThrowIfCancellationRequested();
                             // キューの先頭にあるイベントを取得
                             var evt = fileWatcher.EventQueue[0];
                             fileWatcher.EventQueue.RemoveAt(0);
@@ -309,7 +352,17 @@ namespace InazumaSearch.Core.Crawl
                         }
 
                         // ファイル監視オブジェクトを再起動
-                        fileWatcher.Restart();
+                        try
+                        {
+                            fileWatcher.Restart();
+                        }
+                        catch (Exception ex) when ((scheduled.Count > 0 || fileWatcher.HasPendingRenameRoots)
+                            && (ex is System.IO.IOException || ex is UnauthorizedAccessException
+                                || ex is ArgumentException || ex is System.ComponentModel.Win32Exception))
+                        {
+                            // 共有切断中でも再照合を失わず、次の待機後に再起動を試みる。
+                            Logger.Warn(ex, "改名通知の再照合待ちにファイル監視の再起動に失敗");
+                        }
                     }
                 }
             }

@@ -142,6 +142,12 @@ namespace InazumaSearch.Core.Crawl
                 filter = $"({string.Join(" || ", exprs1)}) || ({string.Join(" && ", exprs2)})";
             }
 
+            return ReadDocumentRecords(filter, cancellationToken);
+        }
+
+        protected IDictionary<string, Groonga.RecordSet.Record> ReadDocumentRecords(
+            string filter, CancellationToken cancellationToken)
+        {
             return DocumentRecordReader.Read((pageFilter, pageSize) => _app.GM.Select(
                   Table.Documents
                 , outputColumns: new[] {

@@ -1,0 +1,369 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using InazumaSearch.Core;
+using InazumaSearch.Core.Crawl;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using FixtureManager = InazumaSearchUnitTest.SymbolIndexMigrationTest.FixtureManager;
+
+namespace InazumaSearchUnitTest
+{
+    [TestClass]
+    public class RenameReconciliationTest
+    {
+        // 実際の常駐ループを使い、OS からの Created / Deleted などは受け付けない。
+        private sealed class TestCrawler : Crawler
+        {
+            internal readonly FileWatcher Watcher;
+            internal TestCrawler(Application app) : base(app)
+            {
+                Watcher = new FileWatcher(Logger, new string[0]);
+            }
+            internal void Cancel() => AlwaysCrawlState.CancellationTokenSource.Cancel();
+            internal override FileWatcher CreateFileWatcher() => Watcher;
+        }
+
+        private sealed class TestApplication : Application
+        {
+            internal TestApplication(FixtureManager manager, string directory)
+            {
+                Logger = NLog.LogManager.GetCurrentClassLogger();
+                GM = manager;
+                UserSettings = new UserSetting.Store(Path.Combine(directory, "settings.json"));
+                Crawler = new TestCrawler(this);
+                ThumbnailDirPath = directory;
+            }
+
+            public override string ThumbnailDirPath { get; }
+            public override List<string> GetExtractableExtNames() => new List<string> { "txt" };
+        }
+
+        private sealed class CrawlProgress : Progress<ProgressState>
+        {
+            internal readonly AutoResetEvent Idle = new AutoResetEvent(false);
+            internal int Scans;
+            internal Action<string> AfterUpdate;
+
+            protected override void OnReport(ProgressState state)
+            {
+                if (state.CurrentStep == ProgressState.Step.RecordUpdateProcessBegin) Scans++;
+                if (state.CurrentStep == ProgressState.Step.RecordUpdateEnd) AfterUpdate?.Invoke(state.Path);
+                if (state.CurrentStep == ProgressState.Step.Finish) Idle.Set();
+            }
+        }
+
+        private string directory;
+        private string root;
+        private FixtureManager db;
+        private TestApplication app;
+        private FileSystemWatcher sender;
+        private readonly CrawlProgress progress = new CrawlProgress();
+
+        [TestInitialize]
+        public void Initialize()
+        {
+            directory = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "RenameDB-" + Guid.NewGuid())).FullName;
+            root = Directory.CreateDirectory(Path.Combine(directory, "watch")).FullName;
+            Directory.CreateDirectory(At("A"));
+            Directory.CreateDirectory(At("B"));
+            sender = new FileSystemWatcher(root);
+            db = new FixtureManager(directory);
+            db.Start();
+            db.CreateSchemaV1();
+            db.UpgradeSchemaTo(3);
+            db.UpgradeSchemaTo(4);
+            app = new TestApplication(db, directory);
+            app.UserSettings.TargetFolders.Add(new UserSetting.TargetFolder
+            {
+                Path = root, Type = UserSetting.TargetFolderType.DocumentFile,
+                IgnoreSettingLines = new List<string> { "ignored.txt", "ignored-folder/" }
+            });
+            app.Crawler.AlwaysCrawlProgress = progress;
+        }
+
+        [TestCleanup]
+        public void Cleanup()
+        {
+            if (app != null) app.Crawler.StopAlwaysCrawlIfRunningAsync().GetAwaiter().GetResult();
+            progress.Idle.Dispose();
+            ReleaseFileHandles();
+            sender?.Dispose();
+            if (db != null && db.Booting) db.Shutdown();
+            if (directory != null && Directory.Exists(directory)) Alphaleonis.Win32.Filesystem.Directory.Delete(directory, true);
+        }
+
+        // Wine Mono で AlphaFS の読み取り後に残るファイルハンドルを移動・後始末の前に解放する。
+        private static void ReleaseFileHandles()
+        {
+            if (Type.GetType("Mono.Runtime") == null) return;
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+
+        private string At(string relative) => Path.Combine(root, relative);
+
+        private void Raise(string oldName, string newName)
+        {
+            var args = new RenamedEventArgs(WatcherChangeTypes.Renamed, root, newName, oldName);
+            typeof(FileWatcher).GetMethod("Watcher_Renamed", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(((TestCrawler)app.Crawler).Watcher, new object[] { sender, args });
+        }
+
+        private void WaitForIdle(int scans)
+        {
+            Assert.IsTrue(progress.Idle.WaitOne(TimeSpan.FromSeconds(20)), "常駐クロールの完了待ちがタイムアウト");
+            Assert.IsTrue(app.Crawler.AlwaysCrawlIsRunning);
+            Assert.AreEqual(scans, progress.Scans);
+            ReleaseFileHandles();
+        }
+
+        private void AssertKeys(params string[] paths)
+        {
+            var records = db.Select(Table.Documents, limit: -1).SearchResult.Records;
+            CollectionAssert.AreEquivalent(paths.Select(Util.MakeDocumentFileKey).ToArray(),
+                records.Select(r => (string)r.Key).ToArray());
+        }
+
+        private long AssertHit(string body, string path)
+        {
+            var hits = db.Select(Table.Documents, query: body, matchColumns: new[] { "body" }, limit: -1).SearchResult;
+            Assert.AreEqual(1L, hits.NHits, body);
+            var record = hits.Records.Single();
+            Assert.AreEqual(Util.MakeDocumentFileKey(path), record.Key);
+            Assert.AreEqual(path, record.GetTextValue("file_path"));
+            return record.Id;
+        }
+
+        [TestMethod]
+        public void MissingNewNameMovesFileAcrossDirectories()
+        {
+            var oldPath = At(@"A\old.txt");
+            var newPath = At(@"B\new.txt");
+            var sibling = At(@"A\stay.txt");
+            File.WriteAllText(oldPath, "tangerine");
+            File.WriteAllText(sibling, "pineapple");
+            app.Crawler.StartAlwaysCrawl();
+            WaitForIdle(1);
+            AssertHit("tangerine", oldPath);
+            var id = AssertHit("pineapple", sibling);
+
+            File.Move(oldPath, newPath);
+            Raise(@"A\old.txt", null);
+            WaitForIdle(2);
+            AssertKeys(newPath, sibling);
+            AssertHit("tangerine", newPath);
+            Assert.AreEqual(id, AssertHit("pineapple", sibling));
+        }
+
+        [TestMethod]
+        public void MissingOldNameMovesFolderAndHonorsExclusions()
+        {
+            Directory.CreateDirectory(At(@"A\old\sub"));
+            Directory.CreateDirectory(At(@"A\old\ignored-folder"));
+            var doc = At(@"A\old\sub\doc.txt");
+            File.WriteAllText(doc, "strawberry");
+            File.WriteAllText(At(@"A\old\another.txt"), "blueberry");
+            File.WriteAllText(At(@"A\old\ignored.txt"), "excluded");
+            File.WriteAllText(At(@"A\old\ignored-folder\hidden.txt"), "excluded");
+            File.WriteAllText(At(@"A\old\sub\unsupported.bin"), "excluded");
+            app.Crawler.StartAlwaysCrawl();
+            WaitForIdle(1);
+            AssertHit("strawberry", doc);
+            AssertKeys(doc, At(@"A\old\another.txt"));
+
+            Directory.Move(At(@"A\old"), At(@"B\new"));
+            Raise(null, @"B\new");
+            WaitForIdle(2);
+            AssertKeys(At(@"B\new\sub\doc.txt"), At(@"B\new\another.txt"));
+            AssertHit("strawberry", At(@"B\new\sub\doc.txt"));
+            AssertHit("blueberry", At(@"B\new\another.txt"));
+        }
+
+        [TestMethod]
+        public void MoveOutAndBackPreservesOtherRootsAndUnconfiguredKeys()
+        {
+            var other = Directory.CreateDirectory(Path.Combine(directory, "other")).FullName;
+            app.UserSettings.TargetFolders.Add(new UserSetting.TargetFolder
+            {
+                Path = other, Type = UserSetting.TargetFolderType.DocumentFile
+            });
+            var outside = Path.Combine(directory, "outside.txt");
+            var oldPath = At("old.txt");
+            var newPath = At("new.txt");
+            File.WriteAllText(oldPath, "cranberry");
+            app.Crawler.StartAlwaysCrawl();
+            WaitForIdle(1);
+            AssertHit("cranberry", oldPath);
+
+            // 実体のないレコードを初回走査後に置き、削除範囲の広がりを検出する。
+            var otherKey = Path.Combine(other, "keep.txt");
+            var adjacent = Path.Combine(directory, "watch2", "keep.txt");
+            var unconfigured = Path.Combine(directory, "unconfigured.txt");
+            db.Load(new[] { otherKey, adjacent, unconfigured }.Select(path => new Dictionary<string, object>
+            {
+                { "_key", Util.MakeDocumentFileKey(path) }, { "file_path", path }
+            }).ToList(), Table.Documents);
+
+            File.Move(oldPath, outside);
+            Raise("old.txt", null);
+            WaitForIdle(2);
+            AssertKeys(otherKey, adjacent, unconfigured);
+
+            File.Move(outside, newPath);
+            Raise(null, "new.txt");
+            WaitForIdle(3);
+            AssertKeys(newPath, otherKey, adjacent, unconfigured);
+            AssertHit("cranberry", newPath);
+        }
+
+        [TestMethod]
+        public void BurstAndAnotherMoveDuringScanTakeTwoScans()
+        {
+            var oldPath = At("old.txt");
+            var next = At("next.txt");
+            var final = At("final.txt");
+            File.WriteAllText(oldPath, "raspberry");
+            app.Crawler.StartAlwaysCrawl();
+            WaitForIdle(1);
+            AssertHit("raspberry", oldPath);
+
+            File.Move(oldPath, next);
+            progress.AfterUpdate = path =>
+            {
+                if (path != next) return;
+                ReleaseFileHandles();
+                File.Move(next, final);
+                Raise(null, "final.txt");
+            };
+            for (var i = 0; i < 32; i++)
+            {
+                Raise("old.txt", null);
+                Raise(null, "next.txt");
+            }
+            WaitForIdle(2);
+            WaitForIdle(3);
+            AssertKeys(final);
+            AssertHit("raspberry", final);
+        }
+
+        [TestMethod]
+        public void RecreatedFileSurvivesPurge()
+        {
+            var oldPath = At("old.txt");
+            var next = At("next.txt");
+            File.WriteAllText(oldPath, "blackberry");
+            app.Crawler.StartAlwaysCrawl();
+            WaitForIdle(1);
+            File.Move(oldPath, next);
+            progress.AfterUpdate = path =>
+            {
+                if (path == next) File.WriteAllText(oldPath, "watermelon");
+            };
+            Raise("old.txt", null);
+            WaitForIdle(2);
+            AssertKeys(oldPath, next);
+            AssertHit("blackberry", next);
+            AssertHit("watermelon", oldPath);
+        }
+
+        [TestMethod]
+        public void UnavailableRootPreservesKeysAndRetriesAfterRecovery()
+        {
+            var oldPath = At("old.txt");
+            var next = At("next.txt");
+            var offline = Path.Combine(directory, "offline");
+            File.WriteAllText(oldPath, "apricot");
+            app.Crawler.StartAlwaysCrawl();
+            WaitForIdle(1);
+            Directory.Move(root, offline);
+            Raise("old.txt", null);
+            WaitForIdle(2);
+            AssertHit("apricot", oldPath);
+            Directory.Move(offline, root);
+            File.Move(oldPath, next);
+            WaitForIdle(2); // 復旧後も直ちに再試行しない。
+            for (var i = 0; i < 8 && progress.Scans == 2; i++)
+                Assert.IsTrue(progress.Idle.WaitOne(TimeSpan.FromSeconds(15)));
+            Assert.AreEqual(3, progress.Scans);
+            AssertKeys(next);
+            AssertHit("apricot", next);
+        }
+
+        [TestMethod]
+        public void LongRelativePathMovesWithCompleteAndIncompleteNotifications()
+        {
+            var relative = new string('a', 95) + "\\" + new string('b', 95) + "\\" + new string('c', 95);
+            var folder = Alphaleonis.Win32.Filesystem.Path.Combine(root, relative);
+            Alphaleonis.Win32.Filesystem.Directory.CreateDirectory(folder);
+            var oldPath = Alphaleonis.Win32.Filesystem.Path.Combine(folder, "old.txt");
+            var next = Alphaleonis.Win32.Filesystem.Path.Combine(folder, "next.txt");
+            var middle = Alphaleonis.Win32.Filesystem.Path.Combine(folder, "middle.txt");
+            File.WriteAllText(At("seed.txt"), "pinecone");
+            Alphaleonis.Win32.Filesystem.File.Move(At("seed.txt"), oldPath);
+            app.Crawler.StartAlwaysCrawl();
+            WaitForIdle(1);
+            AssertHit("pinecone", oldPath);
+            Alphaleonis.Win32.Filesystem.File.Move(oldPath, middle);
+            Raise(relative + @"\old.txt", relative + @"\middle.txt");
+            WaitForIdle(1);
+            AssertKeys(middle);
+            AssertHit("pinecone", middle);
+            Alphaleonis.Win32.Filesystem.File.Move(middle, next);
+            Raise(relative + @"\middle.txt", null);
+            WaitForIdle(2);
+            AssertKeys(next);
+            AssertHit("pinecone", next);
+        }
+
+        [TestMethod]
+        public void CaseOnlyChangeRefreshesStoredPath()
+        {
+            var oldPath = At("lowercase.txt");
+            var next = At("LowerCase.txt");
+            File.WriteAllText(oldPath, "cinnamon");
+            app.Crawler.StartAlwaysCrawl();
+            WaitForIdle(1);
+            AssertHit("cinnamon", oldPath);
+            File.Move(oldPath, At("temp.txt"));
+            File.Move(At("temp.txt"), next);
+            Raise("lowercase.txt", null);
+            WaitForIdle(2);
+            AssertKeys(next);
+            AssertHit("cinnamon", next);
+        }
+
+        [TestMethod]
+        public void RemovedRootIsNotReconciled()
+        {
+            var oldPath = At("old.txt");
+            File.WriteAllText(oldPath, "mango");
+            app.Crawler.StartAlwaysCrawl();
+            WaitForIdle(1);
+            File.Move(oldPath, At("new.txt"));
+            app.UserSettings.TargetFolders.Clear();
+            Raise("old.txt", null);
+            WaitForIdle(1);
+            AssertKeys(oldPath);
+            AssertHit("mango", oldPath);
+        }
+
+        [TestMethod]
+        public void CancellationDuringUpdateStopsBeforePurge()
+        {
+            var oldPath = At("old.txt");
+            var next = At("next.txt");
+            File.WriteAllText(oldPath, "coconut");
+            app.Crawler.StartAlwaysCrawl();
+            WaitForIdle(1);
+            File.Move(oldPath, next);
+            progress.AfterUpdate = path => ((TestCrawler)app.Crawler).Cancel();
+            Raise("old.txt", null);
+            Assert.IsTrue(SpinWait.SpinUntil(() => !app.Crawler.AlwaysCrawlIsRunning, TimeSpan.FromSeconds(20)));
+            Assert.AreEqual(2, progress.Scans);
+            AssertKeys(oldPath, next);
+        }
+    }
+}

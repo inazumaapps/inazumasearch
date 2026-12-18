@@ -21,6 +21,25 @@ namespace InazumaSearch.Core.Crawl
 
         private readonly object watcherLock = new object();
 
+        private readonly object renameLock = new object();
+        private readonly HashSet<string> pendingRenameRoots = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
+
+        // 監視の再起動では消さず、取り出した後に届く通知は次の照合に回す。
+        internal string[] TakePendingRenameRoots()
+        {
+            lock (renameLock)
+            {
+                var roots = pendingRenameRoots.ToArray();
+                pendingRenameRoots.Clear();
+                return roots;
+            }
+        }
+
+        internal bool HasPendingRenameRoots
+        {
+            get { lock (renameLock) return pendingRenameRoots.Count != 0; }
+        }
+
         protected NLog.Logger logger;
         protected IList<string> targetDirPaths;
 
@@ -122,6 +141,16 @@ namespace InazumaSearch.Core.Crawl
             // OldFullPathは内部でSystem.IO.Path.GetPathRootを呼ぶため長いパスで例外になる。
             // 監視ルートと相対名からAlphaFSで組み立てる（サブフォルダ・UNCにも対応）。
             var watcher = (System.IO.FileSystemWatcher)sender;
+            var missingOld = string.IsNullOrEmpty(e.OldName);
+            var missingNew = string.IsNullOrEmpty(e.Name);
+            if (missingOld || missingNew)
+            {
+                var root = watcher.Path;
+                lock (renameLock) pendingRenameRoots.Add(root);
+                logger.Warn("[FileWatcher] Incomplete rename in {0} (missing old={1}, new={2})", root, missingOld, missingNew);
+                return;
+            }
+
             var oldPath = Path.Combine(watcher.Path, e.OldName);
             var newPath = Path.Combine(watcher.Path, e.Name);
             logger.Trace("[FileWatcher] Renamed - {0} -> {1}", oldPath, newPath);
