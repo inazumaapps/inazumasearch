@@ -232,7 +232,13 @@ namespace InazumaSearch.Forms
                 usingCond = SearchCondition.Clone();
                 usingCond.FolderPath = null;
             }
-            var folderPaths = searchEngine.SearchAllFolderPath(usingCond);
+            System.Collections.Generic.Dictionary<string, long> folderPaths;
+            try { folderPaths = searchEngine.SearchAllFolderPath(usingCond); }
+            catch (Groonga.Exceptions.GroongaFailure ex) when (ex.IsExpected)
+            {
+                Core.Util.ShowErrorMessage(this, "フォルダの検索ができません。" + ex.Guidance);
+                return;
+            }
 
             // 仮想ノードツリーの構築を行う
             BuildVirtualNodeTree(folderPaths);

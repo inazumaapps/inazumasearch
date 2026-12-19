@@ -79,7 +79,8 @@ namespace InazumaSearch.Forms
                     Text = "クロール失敗";
                     statusText.Text = "クロールを完了できませんでした。";
                     BtnCancel.Text = "閉じる";
-                    Core.Util.ShowErrorMessage(this, "クロールを完了できませんでした。\n" + ex.Message);
+                    var failure = ex as Groonga.Exceptions.GroongaFailure;
+                    Core.Util.ShowErrorMessage(this, "クロールを完了できませんでした。\n" + (failure?.Guidance ?? ex.Message));
                 }
             }
             finally
@@ -93,7 +94,7 @@ namespace InazumaSearch.Forms
                 }
                 try
                 {
-                    if (App.UserSettings.AlwaysCrawlMode && !App.Crawler.AlwaysCrawlIsRunning
+                    if (App.Crawler.CanStartCrawl && App.UserSettings.AlwaysCrawlMode && !App.Crawler.AlwaysCrawlIsRunning
                         && !App.Crawler.ManualCrawlIsRunning)
                         App.Crawler.StartAlwaysCrawl();
                 }

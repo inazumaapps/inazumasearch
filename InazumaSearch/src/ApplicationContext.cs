@@ -32,9 +32,16 @@ namespace InazumaSearch
             NLog.LogManager.Configuration = new NLog.Config.XmlLoggingConfiguration(nlogConfPath);
 
             // Inazuma Searchアプリケーションクラスの起動
-            var bootSuccess = app.Boot();
+            bool bootSuccess;
+            try { bootSuccess = app.Boot(); }
+            catch (Groonga.Exceptions.GroongaFailure ex)
+            {
+                Core.Util.ShowErrorMessage(ex.Guidance);
+                bootSuccess = false;
+            }
             if (!bootSuccess)
             {
+                app.GM?.CloseOnExit();
                 Environment.Exit(0);
             }
 

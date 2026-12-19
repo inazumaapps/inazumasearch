@@ -616,50 +616,30 @@ namespace InazumaSearch.Core
                             , "final_score"
                     }
                     , columns: columns
+                    , retryReadOnly: true
                 );
             }
-            catch (GroongaCommandError ex)
+            catch (GroongaFailure ex) when (ex.IsExpected)
             {
-                if (ex.ReturnCode == Groonga.CommandReturnCode.GRN_SYNTAX_ERROR
-                    || ex.ReturnCode == Groonga.CommandReturnCode.GRN_INVALID_ARGUMENT)
+                var command = ex as GroongaCommandError;
+                if (!string.IsNullOrEmpty(joinedQuery) &&
+                    (command?.ReturnCode == Groonga.CommandReturnCode.GRN_SYNTAX_ERROR ||
+                     command?.ReturnCode == Groonga.CommandReturnCode.GRN_INVALID_ARGUMENT))
                 {
-                    // シンタックスエラーの場合、クエリ構文にエラーがあるかどうかをチェック
-                    // 引数を単純化した上でもう一度Selectを実行し、同じエラーが出るならクエリ構文が不正とみなす
-                    Logger.Debug(ex.ToString());
+                    // 引数不正だけでは検索語に原因があると断定しない。
                     try
                     {
-                        App.GM.Select(Table.Documents, limit: 0, outputColumns: new[] { Groonga.VColumn.ID }, query: joinedQuery);
+                        App.GM.Select(Table.Documents, limit: 0, outputColumns: new[] { Groonga.VColumn.ID },
+                            query: joinedQuery, retryReadOnly: true);
                     }
-                    catch (GroongaCommandError)
+                    catch (GroongaFailure probe) when (probe.IsExpected)
                     {
-                        if (ex.ReturnCode == Groonga.CommandReturnCode.GRN_SYNTAX_ERROR
-                            || ex.ReturnCode == Groonga.CommandReturnCode.GRN_INVALID_ARGUMENT)
-                        {
-                            var errorRet = new Result
-                            {
-                                success = false,
-                                errorMessage = "検索語の解析時にエラーが発生しました。\n単語をダブルクォート (\") で囲んで試してみてください。"
-                            };
-                            return errorRet;
-                        }
-
-                        throw;
+                        if ((probe as GroongaCommandError)?.ReturnCode == Groonga.CommandReturnCode.GRN_SYNTAX_ERROR)
+                            return new Result { success = false, errorMessage = "検索語を解析できません。単語をダブルクォート（\"）で囲んでお試しください。" };
+                        return new Result { success = false, errorMessage = "全文検索ができません。" + probe.Guidance };
                     }
-
                 }
-                else if (ex.ReturnCode == Groonga.CommandReturnCode.GRN_FILE_CORRUPT)
-                {
-                    Logger.Error(ex.ToString());
-
-                    var errorRet = new Result
-                    {
-                        success = false,
-                        errorMessage = "検索時にシステムエラー（GRN_FILE_CORRUPT）が発生しました。\n全文検索用の文書データベースが破損している可能性があります。\n\nお手数ですが、設定＞詳細設定と特殊機能　から「クロールした文書データをクリア」ボタンを押下し、そのあとに再度クロールを行ってください。"
-                    };
-                    return errorRet;
-                }
-
-                throw;
+                return new Result { success = false, errorMessage = "全文検索ができません。" + ex.Guidance };
             }
             var searchResult = selectRes.SearchResult;
             var records = new List<Record>();
@@ -837,29 +817,10 @@ namespace InazumaSearch.Core
                 , Column.Documents.BODY
             };
 
-            Groonga.SelectResult selectRes = null;
-            try
-            {
-                selectRes = App.GM.Select(
-                  Table.Documents
-                    , query: joinedQuery
-                    , filter: joinedFilter
-                    , limit: 1
-                    , drilldown: new[] { Column.Documents.FOLDER_PATH }
-                    , drilldownLimit: -1
-                    , drilldownSortKeys: new[] { Groonga.VColumn.KEY }
-                    , matchColumns: matchColumns
-                    , outputColumns: new string[] {
-                        Groonga.VColumn.KEY
-                    }
-            );
-            }
-            catch (GroongaCommandError ex)
-            {
-                // エラー時はnullを返す（通常発生しないはず）
-                Logger.Debug(ex.ToString());
-                return null;
-            }
+            var selectRes = App.GM.Select(Table.Documents, query: joinedQuery, filter: joinedFilter,
+                limit: 1, drilldown: new[] { Column.Documents.FOLDER_PATH }, drilldownLimit: -1,
+                drilldownSortKeys: new[] { Groonga.VColumn.KEY }, matchColumns: matchColumns,
+                outputColumns: new[] { Groonga.VColumn.KEY }, retryReadOnly: true);
 
             // 結果を作成
             var res = new Dictionary<string, long>();

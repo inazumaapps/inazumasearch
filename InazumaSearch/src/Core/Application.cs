@@ -302,13 +302,8 @@ namespace InazumaSearch.Core
             if (firstBoot || schemaVer < Groonga.Manager.RequiredSchemaVersion)
             {
                 var reCrawlRequired = false;
-                var t = Task.Run(() =>
-                {
-                    GM.SetupSchema(schemaVer, out reCrawlRequired);
-                });
-                var msg = (firstBoot ? "データベースを作成しています。しばらくお待ちください..." : "データベースを更新しています。しばらくお待ちください...");
-                var f = new ProgressForm(t, msg);
-                f.ShowDialog();
+                var msg = firstBoot ? "データベースを作成しています。しばらくお待ちください..." : "データベースを更新しています。しばらくお待ちください...";
+                RunDatabaseUpdate(null, msg, () => GM.SetupSchema(schemaVer, out reCrawlRequired));
 
                 // 再度のクロールが必要ならメッセージを表示
                 if (reCrawlRequired)
@@ -403,6 +398,12 @@ namespace InazumaSearch.Core
                     catch (Exception ex)
                     {
                         Logger.Error(ex, "記号検索用データベースの更新に失敗しました。");
+                        if (GM.RecoveryRequired)
+                        {
+                            usable = false;
+                            Util.ShowErrorMessage(owner, "索引更新を中断しました。DBと設定を退避し、状態を確認してください。");
+                            return;
+                        }
                         try
                         {
                             RunDatabaseUpdate(owner, "データベースを復旧しています...", GM.RecoverSymbolIndexMigration);
@@ -948,10 +949,17 @@ namespace InazumaSearch.Core
             var progressState = new ProgressGuageState() { Indeterminate = true };
             if (progress != null) progress.Report(progressState);
 
+            if (GM.RecoveryRequired || File.Exists(Path.Combine(newDirPath, Groonga.Manager.ReviewFileName)) ||
+                File.Exists(Path.Combine(newDirPath, Groonga.Manager.DB_NAME)))
+            {
+                errorMessage = "確認が必要なDBまたは既存のDBがあるため移動できません。DBの状態と移動先を確認してください。";
+                return false;
+            }
+
             // 書き込み可能なフォルダかどうかをチェック (テキストファイルを書き込む)
             try
             {
-                var testFilePath = Path.Combine(newDirPath, "__testfile.txt");
+                var testFilePath = Path.Combine(newDirPath, Guid.NewGuid().ToString("N") + ".tmp");
                 File.WriteAllText(testFilePath, "test");
 
                 // 書き込みに成功した場合は、書き込んだファイルを削除
@@ -988,11 +996,11 @@ namespace InazumaSearch.Core
             var copiedDestPaths = new List<string>();
             try
             {
-                // 元フォルダのファイルを全てコピー（ファイルが存在する場合は上書き）
+                // 移動先に別のDBファイルがあれば上書きせず中断する
                 foreach (var fromPath in fromFiles)
                 {
                     var toPath = Path.Combine(newDirPath, Path.GetFileName(fromPath));
-                    File.Copy(fromPath, toPath, overwrite: true);
+                    File.Copy(fromPath, toPath, overwrite: false);
 
                     // コピーを実施したパスを記録
                     copiedDestPaths.Add(toPath);

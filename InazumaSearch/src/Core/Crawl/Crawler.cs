@@ -49,6 +49,14 @@ namespace InazumaSearch.Core.Crawl
 
         public Core.Application App { get; set; }
 
+        private int backgroundFailurePending;
+        public bool TakeBackgroundFailure()
+        {
+            return Interlocked.Exchange(ref backgroundFailurePending, 0) != 0;
+        }
+
+        public bool CanStartCrawl { get { return App == null || (App.GM.Booting && !App.GM.RecoveryRequired); } }
+
         /// <summary>
         /// 常駐クロール時の進捗報告用オブジェクト
         /// </summary>
@@ -105,6 +113,7 @@ namespace InazumaSearch.Core.Crawl
                 if (ManualCrawlIsRunning) throw new InvalidOperationException("すでに手動クロール処理が実行中です。");
                 if (AlwaysCrawlIsRunning) throw new InvalidOperationException("手動クロールと常駐クロールを同時に実行しようとしました。");
                 cancellationToken.ThrowIfCancellationRequested();
+                App?.GM.EnsureAvailable();
                 var progress = new Progress<ProgressState>();
                 if (progressChangedCallback != null) progress.ProgressChanged += progressChangedCallback;
                 ctSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -141,6 +150,7 @@ namespace InazumaSearch.Core.Crawl
                     // ワークスタックが空になるまで順次実行
                     while (workStack.Count >= 1)
                     {
+                        App.GM.EnsureAvailable();
                         var work = workStack.Pop();
                         work.Execute(workStack, res, ctSource.Token, progress);
 
@@ -158,6 +168,7 @@ namespace InazumaSearch.Core.Crawl
                     // ワークスタックが空になるまで順次実行
                     while (workStack.Count >= 1)
                     {
+                        App.GM.EnsureAvailable();
                         var work = workStack.Pop();
                         work.Execute(workStack, res, ctSource.Token, progress);
 
@@ -198,12 +209,18 @@ namespace InazumaSearch.Core.Crawl
             {
                 if (AlwaysCrawlIsRunning) throw new InvalidOperationException("すでに常駐クロール処理が実行中です。");
                 if (ManualCrawlIsRunning) throw new InvalidOperationException("手動クロールと常駐クロールを同時に実行しようとしました。");
+                if (!CanStartCrawl) return;
                 var ctSource = new CancellationTokenSource();
                 var res = new Result() { Finished = false };
                 var task = Task.Factory.StartNew(() => ExecuteAlwaysCrawl(res, ctSource),
                     ctSource.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
                 AlwaysCrawlState = new CrawlState(task, ctSource);
             }
+        }
+
+        internal virtual FileWatcher CreateFileWatcher()
+        {
+            return new FileWatcher(Logger, App.UserSettings.TargetFolders.Select(f => f.Path).OrderBy(p => p).ToList());
         }
 
         protected virtual void ExecuteAlwaysCrawl(Result res, CancellationTokenSource ctSource)
@@ -213,9 +230,6 @@ namespace InazumaSearch.Core.Crawl
             // 開始を報告
             ((IProgress<ProgressState>)AlwaysCrawlProgress).Report(new ProgressState() { CurrentStep = ProgressState.Step.AlwaysCrawlBegin });
 
-            // ファイル監視オブジェクトを生成
-            var watchers = new List<System.IO.FileSystemWatcher>();
-
             // ワークスタックを初期化
             var workStack = new Stack<IWork>();
             var workStackSet = new HashSet<IWork>(); // 処理の重複を確認するためのセット
@@ -224,7 +238,7 @@ namespace InazumaSearch.Core.Crawl
             workStack.Push(new Work.ManualCrawl(App, isBackgroundCrawl: true));
 
             // ファイル監視オブジェクト生成
-            var fileWatcher = new FileWatcher(Logger, App.UserSettings.TargetFolders.Select(f => f.Path).OrderBy(p => p).ToList());
+            var fileWatcher = CreateFileWatcher();
 
             // メイン処理
             try
@@ -237,6 +251,8 @@ namespace InazumaSearch.Core.Crawl
 
                 while (true)
                 {
+                    ctSource.Token.ThrowIfCancellationRequested();
+                    App.GM.EnsureAvailable();
                     // ファイル変更イベントがあれば、対応するワークを生成
                     if (fileWatcher.EventQueue.Count >= 1)
                     {
@@ -315,19 +331,17 @@ namespace InazumaSearch.Core.Crawl
             }
             catch (OperationCanceledException)
             {
-                // ファイル監視オブジェクトをすべて解放
-                fileWatcher.Stop();
                 Logger.Info("常駐クロール終了");
-
-                // 終了を報告
-                ((IProgress<ProgressState>)AlwaysCrawlProgress).Report(new ProgressState() { CurrentStep = ProgressState.Step.AlwaysCrawlEnd });
-
-                return;
             }
             catch (Exception ex)
             {
-                Logger.Error("常駐クロール処理でエラーが発生しました");
-                Logger.Error(ex.ToString());
+                if (App.GM.RecoveryRequired) Interlocked.Exchange(ref backgroundFailurePending, 1);
+                Logger.Error(ex, "常駐クロール処理でエラーが発生しました");
+            }
+            finally
+            {
+                fileWatcher.Stop();
+                ((IProgress<ProgressState>)AlwaysCrawlProgress).Report(new ProgressState() { CurrentStep = ProgressState.Step.AlwaysCrawlEnd });
             }
         }
 

@@ -84,6 +84,7 @@
   <ItemGroup>
     <Compile Include="IgnoreTest.cs" />
     <Compile Include="CrawlReliabilityTest.cs" />
+    <Compile Include="GroongaReliabilityTest.cs" />
     <Compile Include="FileWatcherTest.cs" />
     <Compile Include="SymbolIndexMigrationTest.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />

@@ -1,0 +1,449 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using InazumaSearch.Core;
+using InazumaSearch.Forms;
+using Newtonsoft.Json.Linq;
+using InazumaSearch.Core.Crawl;
+using InazumaSearch.Core.Crawl.Work;
+using InazumaSearch.Groonga;
+using InazumaSearch.Groonga.Exceptions;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+namespace InazumaSearchUnitTest
+{
+    [TestClass]
+    public class GroongaReliabilityTest
+    {
+        private const string One = "[[0,1,0],1]";
+        private const string Empty = "[[0,1,0],[[[0],[]]]]";
+        private const string Corrupt = "[[-53,1,0,\"secret\",[]]]";
+        private readonly string directory = Path.Combine(Path.GetTempPath(), "GroongaTest-" + Guid.NewGuid());
+
+        [TestCleanup]
+        public void Cleanup()
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, true);
+        }
+
+        private sealed class Fake : Manager
+        {
+            internal readonly List<string> Sent = new List<string>();
+            internal Func<string> Reply;
+            internal bool BrokenWrite, Dead, Stuck;
+            internal int Starts, TimeoutMs = 3000;
+            internal Fake(string path, string response = One) : base(path, path, false)
+            {
+                Reply = () => response;
+                Boot();
+            }
+            internal override void StartProcess() { Starts++; }
+            internal override bool FinishProcess() { return !Stuck; }
+            internal override bool Exited { get { return Dead; } }
+            internal override int TimeoutFor(string name) { return TimeoutMs; }
+            internal override void WriteLine(string line)
+            {
+                if (BrokenWrite) throw new IOException("secret");
+                Sent.Add(line);
+            }
+            internal override string ReadLine()
+            {
+                if (Sent.Last() == "status") return "[[0,1,0],{\"version\":\"11.0.0\"}]";
+                if (Sent.Last() == "quit") return "[[0,1,0],true]";
+                return Reply();
+            }
+        }
+
+        private class TestApp : Application
+        {
+            // 汎用終了処理へ流れた例外はテスト自体を失敗させる。
+            public override T ExecuteInExceptionCatcher<T>(Func<T> action) { return action(); }
+
+            public override string ThumbnailDirPath { get { return GM.DBDirPath; } }
+
+            internal TestApp(Manager manager)
+            {
+                GM = manager;
+                Logger = manager.Logger;
+                UserSettings = new UserSetting.Store(null);
+                Crawler = new Crawler(this);
+            }
+        }
+
+        private sealed class TestApi : BrowserForm.CefAsyncApi
+        {
+            public string Notice;
+            internal TestApi(Manager manager) { App = new TestApp(manager); }
+            internal override void ReportFailure(string message) { Notice = message; }
+        }
+
+        private const string Busy = "[[-1,1,0,\"secret system error[32]\"]]";
+        private const string Syntax = "[[-63,1,0,\"secret\"]]";
+        private const string Body = "[[-79,1,0,\"[Documents.body] failed to decompress secret\"]]";
+        private static Dictionary<string, object> Query()
+        {
+            return new Dictionary<string, object>
+            {
+                { "keyword", "secret" }, { "folderPath", null }, { "fileName", null },
+                { "excludingFileName", null }, { "body", null }, { "updated", null }
+            };
+        }
+
+        [DataTestMethod]
+        [DataRow(Body, "文書本文", true)]
+        [DataRow(Corrupt, "破損", true)]
+        [DataRow("[[-79,1,0,\"compress secret\"]]", "圧縮データ", false)]
+        [DataRow(Syntax, "検索語", false)]
+        [DataRow("[[-22,1,0,\"secret\"]]", "診断ログ", false)]
+        [DataRow("[[-1,1,0,\"system error[320]\"]]", "診断ログ", false)]
+        public void SearchShowsClassifiedFailure(string response, string text, bool blocked)
+        {
+            var manager = new Fake(directory, response);
+            var api = new TestApi(manager);
+            Assert.IsNull(api.Search(Query()));
+            StringAssert.Contains(api.Notice, text);
+            Assert.AreEqual(text == "検索語", api.Notice.Contains("検索語"));
+            Assert.IsFalse(api.Notice.Contains("secret"));
+            Assert.AreEqual(blocked, manager.RecoveryRequired);
+            if (response.Contains("320")) Assert.AreEqual(2, manager.Sent.Count);
+            api.Notice = null;
+            Assert.IsNull(api.Search(Query(), ignoreError: true));
+            Assert.IsNull(api.Notice);
+        }
+
+        [DataTestMethod]
+        [DataRow(Corrupt, "破損")]
+        [DataRow(Body, "文書本文")]
+        [DataRow(null, "応答")]
+        public void ProbeReportsItsOwnFailure(string response, string reason)
+        {
+            var manager = new Fake(directory);
+            var replies = new Queue<string>(new[] { Syntax, response });
+            manager.Reply = replies.Dequeue;
+            var api = new TestApi(manager);
+            Assert.IsNull(api.Search(Query()));
+            StringAssert.Contains(api.Notice, reason);
+            Assert.IsFalse(api.Notice.Contains("検索語"));
+        }
+
+        [TestMethod]
+        public void BusyReadRetriesOnceWithoutRelearning()
+        {
+            var manager = new Fake(directory);
+            var replies = new Queue<string>(new[] { One, Busy, Busy });
+            manager.Reply = replies.Dequeue;
+            var api = new TestApi(manager);
+            Assert.IsNull(api.Search(Query(), learning: true));
+            StringAssert.Contains(api.Notice, "使用中のプロセス");
+            Assert.IsFalse(api.Notice.Contains("破損"));
+            Assert.AreEqual(1, manager.Sent.Count(s => s.StartsWith("load")));
+            Assert.AreEqual(2, manager.Sent.Count(s => s.StartsWith("select")));
+            Assert.IsFalse(manager.RecoveryRequired);
+        }
+
+        [TestMethod]
+        public void TransientSharingViolationReturnsRealZeroHitsAfterOneLearningWrite()
+        {
+            var manager = new Fake(directory);
+            var replies = new Queue<string>(new[] { One, Busy, "[[0,1,0],[[[0],[]],[[0],[]],[[0],[]]]]" });
+            manager.Reply = replies.Dequeue;
+            var api = new TestApi(manager);
+            var response = JObject.Parse(api.Search(Query(), learning: true));
+            Assert.AreEqual(0L, (long)response["nHits"]);
+            Assert.AreEqual(1, manager.Sent.Count(s => s.StartsWith("load")));
+            Assert.AreEqual(2, manager.Sent.Count(s => s.StartsWith("select")));
+            Assert.IsNull(api.Notice);
+        }
+
+        [TestMethod]
+        public void LearningFailureIsNotResubmitted()
+        {
+            var manager = new Fake(directory, null);
+            var api = new TestApi(manager);
+            api.AddUserInputLog(DateTime.Now, "secret");
+            Assert.IsNull(api.Search(Query(), learning: true));
+            StringAssert.Contains(api.Notice, "学習");
+            Assert.IsNull(api.Search(Query(), learning: true));
+            Assert.AreEqual(1, manager.Sent.Count(s => s.StartsWith("load")));
+            Assert.AreEqual(0, api.UserInputLogs.Count);
+        }
+
+        [TestMethod]
+        public void ChildExitBetweenAttemptsStopsRetry()
+        {
+            var manager = new Fake(directory);
+            manager.Reply = () => { manager.Dead = true; return Busy; };
+            var error = Fails(() => manager.Select(Table.Documents, retryReadOnly: true), FailureKind.Exit);
+            StringAssert.Contains(error.Diagnostic, "first=SharingViolation retry=failed");
+            Assert.AreEqual(1, manager.Sent.Count(s => s.StartsWith("select")));
+        }
+
+        [TestMethod]
+        public void TransientSharingViolationRecovers()
+        {
+            var manager = new Fake(directory);
+            var replies = new Queue<string>(new[] { Busy, Empty });
+            manager.Reply = replies.Dequeue;
+            Assert.AreEqual(0L, manager.Select(Table.Documents, retryReadOnly: true).SearchResult.NHits);
+            Assert.AreEqual(0, replies.Count);
+            Assert.IsFalse(manager.RecoveryRequired);
+        }
+
+        [TestMethod]
+        public void ArbitrarySelectAndLoadAreNeverRetried()
+        {
+            var manager = new Fake(directory, Busy);
+            Fails(() => manager.Select(Table.Documents), FailureKind.SharingViolation);
+            Fails(() => manager.Select(Table.Documents, scorer: "x=1", retryReadOnly: true), FailureKind.SharingViolation);
+            Fails(() => Load(manager), FailureKind.SharingViolation);
+            Assert.AreEqual(2, manager.Sent.Count(s => s.StartsWith("select")));
+            Assert.AreEqual(1, manager.Sent.Count(s => s.StartsWith("load")));
+            Assert.IsTrue(manager.RecoveryRequired);
+        }
+
+        [TestMethod]
+        public void EofPreservesFoldersWithUnknownCounts()
+        {
+            var manager = new Fake(directory, null);
+            var api = new TestApi(manager);
+            foreach (var name in new[] { "one", "two" })
+                api.App.UserSettings.TargetFolders.Add(new UserSetting.TargetFolder { Path = name });
+            var data = JObject.Parse(api.SearchTargetDirectories());
+            Assert.AreEqual(2, data["targetDirectories"].Count());
+            Assert.IsTrue(data["fileCounts"].Values().All(x => x.Type == JTokenType.Null));
+            StringAssert.Contains((string)data["errorMessage"], "文書数");
+            Assert.AreEqual(1, manager.Sent.Count(s => s.StartsWith("select")));
+        }
+
+        [TestMethod]
+        public void HighlightDistinguishesNoMatchAndUnavailableBody()
+        {
+            var manager = new Fake(directory, Empty);
+            var api = new TestApi(manager);
+            Assert.AreEqual("null", api.GetHighlightedBody("key", "secret", null));
+            manager.Reply = () => Body;
+            var data = JObject.Parse(api.GetHighlightedBody("key", "secret", null));
+            StringAssert.Contains((string)data["errorMessage"], "文書本文");
+        }
+
+        [TestMethod]
+        public void UnknownCommandErrorIsNotHidden()
+        {
+            var manager = new Fake(directory, "[[-999,1,0,\"secret\"]]");
+            var api = new TestApi(manager);
+            Fails(() => api.Search(Query()), FailureKind.Command);
+            Assert.IsNull(api.Notice);
+        }
+
+        private static int Load(Manager manager)
+        {
+            return manager.Load(new[] { new Dictionary<string, object> { { "_key", "existing" }, { "body", "secret" } } }, Table.Documents);
+        }
+
+        // ファイル解析とサムネイルだけを省略し、実際の成功加算と200件境界を通す。
+        private class Update : DocumentFileUpdate
+        {
+            internal Update(Application app) : base(app, false, "secret", null) { }
+            protected override UpdateResult UpdateMain(Result result, IProgress<ProgressState> progress)
+            {
+                StoreDocument(_app.GM, new Dictionary<string, object> { { "_key", "existing" }, { "body", "secret" } });
+                return UpdateResult.SUCCESS;
+            }
+        }
+
+        private static GroongaFailure Fails(Action action, FailureKind kind)
+        {
+            try { action(); }
+            catch (GroongaFailure ex)
+            {
+                Assert.AreEqual(kind, ex.Kind);
+                Assert.IsFalse(ex.ToString().Contains("secret"));
+                Assert.IsNull(ex.InnerException);
+                return ex;
+            }
+            Assert.Fail("Expected " + kind);
+            return null;
+        }
+
+        [DataTestMethod]
+        [DataRow(null, FailureKind.EndOfStream)]
+        [DataRow(" ", FailureKind.EmptyLine)]
+        [DataRow("{secret", FailureKind.InvalidJson)]
+        [DataRow("[[0,1],true]", FailureKind.InvalidHeader)]
+        [DataRow("[[-53,1,2]]", FailureKind.InvalidHeader)]
+        [DataRow("[[0,1,2]]", FailureKind.InvalidBody)]
+        [DataRow("[[0,1,2],[]]", FailureKind.InvalidBody)]
+        [DataRow("[[0,1,2],[[[-1],[]]]]", FailureKind.InvalidBody)]
+        public void InvalidResponseIsNotZeroHits(string response, FailureKind kind)
+        {
+            var manager = new Fake(directory, response);
+            Fails(() => manager.Select(Table.Documents, limit: 0), kind);
+            Fails(() => manager.Select(Table.Documents), FailureKind.PendingReview);
+            Assert.AreEqual(2, manager.Sent.Count);
+        }
+
+        [DataTestMethod]
+        [DataRow(null, FailureKind.EndOfStream)]
+        [DataRow("[[0,1,0],0]", FailureKind.UnexpectedCount)]
+        [DataRow("[[0,1,0],2]", FailureKind.UnexpectedCount)]
+        [DataRow("[[-35,1,0,\"secret\"]]", FailureKind.Command)]
+        [DataRow(Corrupt, FailureKind.Corrupt)]
+        [DataRow("write", FailureKind.Send)]
+        public void UnconfirmedUpdateSurvivesRestart(string response, FailureKind kind)
+        {
+            var manager = new Fake(directory, response) { BrokenWrite = response == "write" };
+            var app = new TestApp(manager);
+            var result = new Result();
+            var ex = Fails(() => new Update(app).Execute(null, result, CancellationToken.None), kind);
+            StringAssert.Contains(ex.Diagnostic, "command=load");
+            StringAssert.Contains(ex.Diagnostic, "version=11.0.0");
+            Assert.AreEqual(0, result.Updated);
+            Assert.IsFalse(manager.Sent.Any(s => s.StartsWith("delete")));
+            Assert.IsTrue(manager.Sent.Count(s => s.StartsWith("load")) <= 1);
+            Assert.IsFalse(app.Crawler.CanStartCrawl);
+            app.Crawler.StartAlwaysCrawl();
+            Assert.IsFalse(app.Crawler.AlwaysCrawlIsRunning);
+            manager.CloseOnExit();
+            Fails(() => new Fake(directory), FailureKind.PendingReview);
+        }
+
+        [DataTestMethod]
+        [DataRow(true)]
+        [DataRow(false)]
+        public void WaitingWriterCannotPassFailedLoadOrPurge(bool purge)
+        {
+            var manager = new Fake(directory);
+            var inside = new ManualResetEventSlim();
+            var release = new ManualResetEventSlim();
+            manager.Reply = () => { inside.Set(); release.Wait(2000); return Corrupt; };
+            var first = Task.Run(() => Fails(() =>
+            {
+                if (!purge)
+                {
+                    Load(manager);
+                    return;
+                }
+                var path = Column.Documents.FILE_PATH;
+                var oldRecord = new RecordSet.Record(new[] { path },
+                    new[] { new RecordSet.Column { Name = path } }, new JToken[] { new JValue("removed") });
+                var records = new Dictionary<string, RecordSet.Record> { { "f:existing", oldRecord } };
+                new DBPurge(new TestApp(manager), false, records).Execute(null, new Result(), CancellationToken.None);
+            }, FailureKind.Corrupt));
+            Assert.IsTrue(inside.Wait(2000));
+            var waiting = new ManualResetEventSlim();
+            var second = Task.Run(() => { waiting.Set(); Fails(() => Load(manager), FailureKind.PendingReview); });
+            Assert.IsTrue(waiting.Wait(2000));
+            release.Set();
+            Assert.IsTrue(Task.WaitAll(new[] { first, second }, 5000));
+            Assert.IsTrue(((GroongaCommandError)first.Result).HasLocation);
+            Assert.AreEqual(purge ? 0 : 1, manager.Sent.Count(s => s.StartsWith("load")));
+        }
+
+        private sealed class ObservedCrawler : Crawler
+        {
+            public FileWatcher Watcher;
+            public ObservedCrawler(Application app) : base(app) { }
+            internal override FileWatcher CreateFileWatcher()
+            {
+                Watcher = base.CreateFileWatcher();
+                return Watcher;
+            }
+        }
+
+        [TestMethod]
+        public void ResidentFailureDisposesWatcherAndNotifiesOnlyOnce()
+        {
+            var manager = new Fake(directory, Corrupt);
+            var app = new TestApp(manager);
+            app.UserSettings.TargetFolders.Add(new UserSetting.TargetFolder { Path = directory });
+            app.UserSettings.PlainData.AlwaysCrawlMode = true;
+            var crawler = new ObservedCrawler(app);
+            crawler.StartAlwaysCrawl();
+            Assert.IsTrue(SpinWait.SpinUntil(() => !crawler.AlwaysCrawlIsRunning, 5000));
+            Assert.IsFalse(crawler.Watcher.IsStarted());
+            Assert.IsTrue(crawler.TakeBackgroundFailure());
+            Assert.IsFalse(crawler.TakeBackgroundFailure());
+            Assert.IsTrue(app.UserSettings.AlwaysCrawlMode);
+            Assert.IsFalse(crawler.CanStartCrawl);
+            crawler.StartAlwaysCrawl();
+            Assert.IsFalse(crawler.AlwaysCrawlIsRunning);
+            Fails(() => crawler.RunFullCrawlAsync(null).GetAwaiter().GetResult(), FailureKind.PendingReview);
+        }
+
+        [TestMethod]
+        public void SerializationFailureDoesNotSendAnything()
+        {
+            var manager = new Fake(directory);
+            var document = new Dictionary<string, object> { { "_key", "existing" } };
+            document["secret"] = document;
+            Fails(() => DocumentFileUpdate.StoreDocument(manager, document), FailureKind.Prepare);
+            CollectionAssert.AreEqual(new[] { "status" }, manager.Sent);
+            Assert.IsFalse(manager.RecoveryRequired);
+        }
+
+        [TestMethod]
+        public void OnlySuccessfulBoundaryReboots()
+        {
+            var manager = new Fake(directory);
+            var update = new Update(new TestApp(manager));
+            var result = new Result { Updated = 198 };
+            update.Execute(null, result, CancellationToken.None);
+            Assert.AreEqual(1, manager.Starts);
+            update.Execute(null, result, CancellationToken.None);
+            Assert.AreEqual(2, manager.Starts);
+            Assert.AreEqual(200, result.Updated);
+            manager.Shutdown();
+            new Fake(directory).Shutdown();
+        }
+
+        [TestMethod]
+        public void ShutdownSerializesWithSelect()
+        {
+            var manager = new Fake(directory);
+            var inside = new ManualResetEventSlim();
+            var release = new ManualResetEventSlim();
+            manager.Reply = () => { inside.Set(); release.Wait(2000); return Empty; };
+            var read = Task.Run(() => manager.Select(Table.Documents));
+            Assert.IsTrue(inside.Wait(2000));
+            var stop = Task.Run(() => manager.Shutdown());
+            release.Set();
+            Assert.IsTrue(Task.WaitAll(new Task[] { read, stop }, 5000));
+            Assert.AreEqual(0L, read.Result.SearchResult.NHits);
+            Assert.AreEqual("quit", manager.Sent.Last());
+            Fails(() => Load(manager), FailureKind.Stopped);
+        }
+
+        [TestMethod]
+        public void TimeoutCannotSupplyNextResponse()
+        {
+            var manager = new Fake(directory) { TimeoutMs = 50 };
+            manager.Reply = () => { Thread.Sleep(250); return Empty; };
+            Fails(() => manager.Select(Table.Documents), FailureKind.Timeout);
+            Fails(() => manager.Reboot(), FailureKind.PendingReview);
+            Assert.AreEqual(1, manager.Starts);
+        }
+
+        [TestMethod]
+        public void ReadFailureIsSanitized()
+        {
+            var manager = new Fake(directory);
+            manager.Reply = () => { throw new IOException("secret"); };
+            Fails(() => manager.Select(Table.Documents), FailureKind.Receive);
+        }
+
+        [DataTestMethod]
+        [DataRow(true)]
+        [DataRow(false)]
+        public void AbnormalExitPreventsRestart(bool alreadyExited)
+        {
+            var manager = new Fake(directory) { Dead = alreadyExited, Stuck = !alreadyExited };
+            Fails(() => manager.Reboot(), FailureKind.Exit);
+            Assert.AreEqual(!alreadyExited, manager.Sent.Contains("quit"));
+            Assert.AreEqual(1, manager.Starts);
+            Fails(() => new Fake(directory), FailureKind.PendingReview);
+        }
+    }
+}

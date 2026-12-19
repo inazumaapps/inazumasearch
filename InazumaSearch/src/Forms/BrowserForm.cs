@@ -10,6 +10,7 @@ using CefSharp;
 using CefSharp.WinForms;
 using InazumaSearch.Core;
 using InazumaSearch.Core.Crawl;
+using InazumaSearch.Groonga.Exceptions;
 using Microsoft.WindowsAPICodePack.Dialogs;
 using Newtonsoft.Json;
 
@@ -30,9 +31,17 @@ namespace InazumaSearch.Forms
         protected const int AlwaysCrawlProgressTickEnd = 30;
         protected DateTime? LastUpdatedCountDataInSettingPage { get; set; } = null;
 
+        private static long CountFolder(Core.Application app, string path)
+        {
+            return app.GM.Select(Table.Documents, limit: 0, outputColumns: new[] { Groonga.VColumn.ID },
+                filter: $"{Column.Documents.KEY} @^ {Groonga.Util.EscapeForScriptStringValue(Util.MakeDocumentDirKeyPrefix(path))}",
+                retryReadOnly: true).SearchResult.NHits;
+        }
+
         public class DBStateApi
         {
-            public long DocumentCount { get; set; }
+            public long? DocumentCount { get; set; }
+            public string CountError { get; set; }
             public long TargetFolderCount { get; set; }
             public bool AlwaysCrawlMode { get; set; }
         }
@@ -72,7 +81,8 @@ namespace InazumaSearch.Forms
             /// <summary>設定画面に表示する検索DBの更新状態を取得する</summary>
             public bool IsSymbolIndexMigrationRequired()
             {
-                return App.GM.GetSchemaVersion() == Groonga.Manager.RequiredSchemaVersion;
+                try { return App.GM.GetSchemaVersion() == Groonga.Manager.RequiredSchemaVersion; }
+                catch (GroongaFailure ex) when (ex.IsExpected) { return false; }
             }
 
             public string GetVersionCaption()
@@ -88,7 +98,7 @@ namespace InazumaSearch.Forms
             {
                 if (App.UserSettings.AlwaysCrawlMode)
                 {
-                    return "常駐クロール実行中";
+                    return App.GM.RecoveryRequired ? "常駐クロール停止中（DBの確認が必要です）" : "常駐クロール実行中";
 
                 }
                 else
@@ -227,14 +237,13 @@ namespace InazumaSearch.Forms
                     // 常駐クロール実行中であれば再起動
                     App.RestartAlwaysCrawlIfRunning(OwnerForm);
 
-                    // すでに登録されているファイル数をカウント
-                    var res = App.GM.Select(
-                        Table.Documents
-                        , limit: 0
-                        , outputColumns: new string[] { Groonga.VColumn.ID }
-                        , filter: $"{Column.Documents.KEY} @^ {Groonga.Util.EscapeForScriptStringValue(Util.MakeDocumentDirKeyPrefix(path))}"
-                    );
-                    return JsonConvert.SerializeObject(new { fileCount = res.SearchResult.NHits, pathHash = Util.HexDigest(App.HashProvider, path) });
+                    long? fileCount = null;
+                    try { fileCount = CountFolder(App, path); }
+                    catch (GroongaFailure ex) when (ex.IsExpected)
+                    {
+                        ShowErrorMessage("フォルダは追加しましたが、文書数を取得できません。" + ex.Guidance);
+                    }
+                    return JsonConvert.SerializeObject(new { fileCount, pathHash = Util.HexDigest(App.HashProvider, path) });
                 });
 
             }
@@ -339,6 +348,8 @@ namespace InazumaSearch.Forms
 
             public IList<Tuple<DateTime, string>> UserInputLogs { get; protected set; }
 
+            internal CefAsyncApi() : this(null) { }
+
             public CefAsyncApi(ChromiumWebBrowser browser)
             {
                 Browser = browser;
@@ -350,6 +361,11 @@ namespace InazumaSearch.Forms
             {
                 OwnerForm.InvokeOnUIThread(owner =>
                 {
+                    if (!App.Crawler.CanStartCrawl)
+                    {
+                        Util.ShowErrorMessage(owner, "検索DBの状態を確認するまで索引は更新できません。");
+                        return;
+                    }
                     if (App.RequestSymbolIndexMigration(owner))
                         owner.TryEvaluateJavaScriptAsync("refreshSymbolIndexMigration();");
                 });
@@ -361,7 +377,8 @@ namespace InazumaSearch.Forms
                 {
                     var targetDirectories = new List<UserSetting.TargetFolder>();
                     var pathHashes = new Dictionary<string, string>();
-                    var fileCounts = new Dictionary<string, long>();
+                    var fileCounts = new Dictionary<string, long?>();
+                    string errorMessage = null;
                     var ignoreSettingCounts = new Dictionary<string, long>();
                     var excludingFlags = new Dictionary<string, bool>();
 
@@ -383,20 +400,23 @@ namespace InazumaSearch.Forms
                     {
                         targetDirectories.Add(folder);
 
-                        // 収集済みのファイル数をカウント
-                        var res = App.GM.Select(
-                            Table.Documents
-                            , limit: 0
-                            , outputColumns: new string[] { Groonga.VColumn.ID }
-                            , filter: $"{Column.Documents.KEY} @^ {Groonga.Util.EscapeForScriptStringValue(Util.MakeDocumentDirKeyPrefix(folder.Path))}"
-                        );
+                        // 件数取得が失敗してもフォルダ設定は表示する。同じ障害をフォルダ数だけ繰り返さない。
+                        long? count = null;
+                        if (errorMessage == null)
+                        {
+                            try { count = CountFolder(App, folder.Path); }
+                            catch (GroongaFailure ex) when (ex.IsExpected)
+                            {
+                                errorMessage = "フォルダの文書数を取得できません。" + ex.Guidance;
+                            }
+                        }
                         pathHashes[folder.Path] = Util.HexDigest(App.HashProvider, folder.Path);
-                        fileCounts[folder.Path] = res.SearchResult.NHits;
+                        fileCounts[folder.Path] = count;
                         ignoreSettingCounts[folder.Path] = folder.IgnoreSettingLines.Count;
                         excludingFlags[folder.Path] = (App.UserSettings.LastExcludingDirPaths != null && App.UserSettings.LastExcludingDirPaths.Contains(folder.Path));
                     }
 
-                    return JsonConvert.SerializeObject(new { targetDirectories, pathHashes, fileCounts, ignoreSettingCounts, excludingFlags });
+                    return JsonConvert.SerializeObject(new { targetDirectories, pathHashes, fileCounts, ignoreSettingCounts, excludingFlags, errorMessage });
                 });
             }
 
@@ -430,16 +450,18 @@ namespace InazumaSearch.Forms
                     var joinedQuery = string.Join(" ", groongaQueries.Select(q => "(" + q + ")"));
                     var joinedFilter = string.Join(" && ", groongaFilters.Select(q => "(" + q + ")"));
 
-                    Groonga.SelectResult selectRes = null;
                     var expr = "highlight_html(body)";
-                    selectRes = App.GM.Select(
-                          Table.Documents
-                        , query: joinedQuery
-                        , filter: joinedFilter
-                        , matchColumns: new[] { "body" }
-                        , outputColumns: new[] { expr, Groonga.VColumn.SCORE }
-                        , limit: 1
-                    );
+                    Groonga.SelectResult selectRes;
+                    try
+                    {
+                        selectRes = App.GM.Select(Table.Documents, query: joinedQuery, filter: joinedFilter,
+                            matchColumns: new[] { "body" }, outputColumns: new[] { expr, Groonga.VColumn.SCORE },
+                            limit: 1, retryReadOnly: true);
+                    }
+                    catch (GroongaFailure ex) when (ex.IsExpected)
+                    {
+                        return JsonConvert.SerializeObject(new { errorMessage = "本文を表示できません。" + ex.Guidance });
+                    }
                     var searchResult = selectRes.SearchResult;
                     if (searchResult.NHits >= 1)
                     {
@@ -549,6 +571,11 @@ namespace InazumaSearch.Forms
                 UserInputLogs.Clear();
             }
 
+            internal virtual void ReportFailure(string message)
+            {
+                OwnerForm.InvokeOnUIThread(f => Util.ShowErrorMessage(f, message));
+            }
+
             /// <summary>
             /// 全文検索の実行
             /// </summary>
@@ -569,8 +596,14 @@ namespace InazumaSearch.Forms
                 return App.ExecuteInExceptionCatcher<string>(() =>
                 {
 
-                    // 学習
-                    if (learning)
+                    if (App.SymbolIndexMigrationIsRunning)
+                    {
+                        if (!ignoreError) ReportFailure("検索DBの更新が完了してから再度検索してください。");
+                        return null;
+                    }
+
+                    // 再試行は読み取り専用のSelect内で行う。学習は一度だけ送る。
+                    if (learning && !App.GM.RecoveryRequired)
                     {
                         try
                         {
@@ -596,10 +629,11 @@ namespace InazumaSearch.Forms
                             App.GM.Load(table: "event_query", each: "suggest_preparer(_id, type, item, sequence, time, pair_query)", values: learnData);
                             UserInputLogs.Clear();
                         }
-                        catch (Exception ex)
+                        catch (GroongaFailure ex) when (ex.IsExpected)
                         {
-                            // 学習処理失敗時は、例外の詳細をログに出力して続行
-                            App.Logger.Warn(ex);
+                            UserInputLogs.Clear();
+                            if (!ignoreError) ReportFailure("学習処理に失敗したため、検索を中断しました。" + ex.Guidance);
+                            return null;
                         }
                     }
 
@@ -620,13 +654,7 @@ namespace InazumaSearch.Forms
                     // 失敗した場合はエラーダイアログを表示して終了
                     if (!ret.success)
                     {
-                        if (!ignoreError)
-                        {
-                            OwnerForm.InvokeOnUIThread((f) => Util.ShowErrorMessage(f,
-                                "検索語の解析時にエラーが発生しました。\n単語をダブルクォート (\") で囲んで試してみてください。"
-                            ));
-                        }
-
+                        if (!ignoreError) ReportFailure(ret.errorMessage);
                         return null;
                     }
 
@@ -650,7 +678,9 @@ namespace InazumaSearch.Forms
                         return JsonConvert.SerializeObject(res);
                     }
 
-                    var recordSet = App.GM.Suggest(types: new[] { "complete", "correct", "suggest" }, table: "item_query", column: "kana", query: val, frequencyThreshold: 1);
+                    Groonga.RecordSet recordSet;
+                    try { recordSet = App.GM.Suggest(types: new[] { "complete", "correct", "suggest" }, table: "item_query", column: "kana", query: val, frequencyThreshold: 1); }
+                    catch (GroongaFailure ex) when (ex.IsExpected) { return JsonConvert.SerializeObject(res); }
                     foreach (var rec in recordSet.Records)
                     {
                         res[(string)rec.Key] = null;
@@ -671,7 +701,9 @@ namespace InazumaSearch.Forms
                 OwnerForm.InvokeOnUIThread((f) =>
                 {
                     App.ChangeAlwaysCrawlMode(f, @checked);
-                    if (@checked)
+                    if (@checked && !App.Crawler.CanStartCrawl)
+                        Util.ShowErrorMessage(f, "常駐クロールの設定を保存しました。検索DBの状態を確認するまで開始できません。");
+                    else if (@checked)
                     {
                         Util.ShowInformationMessage(f, "常駐クロールを開始しました。\nウインドウを閉じた後も、クロール処理を継続します。\n\nInazuma Searchを完全に終了したい場合は\nタスクバー内通知エリアのアイコンを右クリックして\n「終了」を選択してください。");
                     }
@@ -760,12 +792,17 @@ namespace InazumaSearch.Forms
 
         private void PrepareInitialDBState()
         {
-            var selectRes1 = App.GM.Select(Table.Documents
-                , limit: 0
-                , outputColumns: new[] { Groonga.VColumn.ID }
-            );
-
-            DBState.DocumentCount = selectRes1.SearchResult.NHits;
+            DBState.CountError = null;
+            try
+            {
+                DBState.DocumentCount = App.GM.Select(Table.Documents, limit: 0,
+                    outputColumns: new[] { Groonga.VColumn.ID }, retryReadOnly: true).SearchResult.NHits;
+            }
+            catch (GroongaFailure ex) when (ex.IsExpected)
+            {
+                DBState.DocumentCount = null;
+                DBState.CountError = "登録文書数を取得できません。" + ex.Guidance;
+            }
             DBState.TargetFolderCount = App.UserSettings.TargetFolders.Count;
             DBState.AlwaysCrawlMode = App.UserSettings.AlwaysCrawlMode;
         }
@@ -967,6 +1004,11 @@ namespace InazumaSearch.Forms
 
         protected virtual void CrawlStart(IEnumerable<string> targetDirPaths = null)
         {
+            if (!App.Crawler.CanStartCrawl)
+            {
+                Util.ShowErrorMessage(this, "クロールを開始できません。DBの稼働状況と未確認の更新を確認してください。");
+                return;
+            }
             var activeOwner = Core.Application.BootingBrowserForms.FirstOrDefault(
                 form => ReferenceEquals(form.App, App) && form.manualCrawlStarting);
             if (activeOwner != null || manualCrawlStarting || App.Crawler.ManualCrawlIsRunning)
@@ -1123,7 +1165,12 @@ namespace InazumaSearch.Forms
                 [Column.Documents.KEY] = Core.Util.MakeDocumentFileKey(path),
                 [Column.Documents.RESULT_SELECTED_AT] = Groonga.Util.ToUnixTime(DateTime.Now)
             };
-            App.GM.Load(table: Table.Documents, values: new[] { valueDict });
+            if (App.GM.RecoveryRequired) return;
+            try { App.GM.Load(table: Table.Documents, values: new[] { valueDict }); }
+            catch (GroongaFailure ex) when (ex.IsExpected)
+            {
+                Util.ShowErrorMessage(this, "ファイルを開きましたが、選択履歴を保存できません。" + ex.Guidance);
+            }
         }
 
         public void OpenFolder(string path)

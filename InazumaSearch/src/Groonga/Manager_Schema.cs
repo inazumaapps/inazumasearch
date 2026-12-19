@@ -215,16 +215,35 @@ namespace InazumaSearch.Groonga
             if (nextSchemaVer == 2)
             {
 
-                // サジェスト用の学習用テーブルを初期化
-                Shutdown();
-                var psi = new ProcessStartInfo(Path.Combine(GroongaDirPath, "groonga-suggest-create-dataset.exe"), string.Format("\"{0}\" query", DBPath))
+                // 外部ツールも同じDBを開くので、終了を確認するまで排他と確認ファイルを維持する。
+                lock (Locker)
                 {
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-                Process.Start(psi);
-                Boot();
-
+                    Shutdown();
+                    try
+                    {
+                        AcquireGuard();
+                        var psi = new ProcessStartInfo(Path.Combine(GroongaDirPath, "groonga-suggest-create-dataset.exe"),
+                            string.Format("\"{0}\" query", DBPath)) { UseShellExecute = false, CreateNoWindow = true };
+                        using (var tool = Process.Start(psi))
+                        {
+                            if (!tool.WaitForExit(120000) || tool.ExitCode != 0)
+                            {
+                                var failure = new Exceptions.GroongaFailure(Exceptions.FailureKind.Exit);
+                                RecordFailure(failure, "dataset", true);
+                                throw failure;
+                            }
+                        }
+                        System.IO.File.Delete(guardPath);
+                        guardPath = null;
+                    }
+                    catch (System.Exception ex) when (IsProcessError(ex))
+                    {
+                        var failure = new Exceptions.GroongaFailure(Exceptions.FailureKind.Start);
+                        RecordFailure(failure, "dataset", true);
+                        throw failure;
+                    }
+                    Boot();
+                }
             }
 
             #endregion
@@ -336,7 +355,11 @@ namespace InazumaSearch.Groonga
                 catch
                 {
                     // 更新失敗時は、確定済みのバージョンに対応する索引へ復旧する
-                    RecoverSymbolIndexMigration();
+                    if (!RecoveryRequired)
+                    {
+                        try { RecoverSymbolIndexMigration(); }
+                        catch (System.Exception recovery) { Logger.Warn(recovery, "索引の復旧に失敗しました。"); }
+                    }
                     throw;
                 }
 
@@ -347,6 +370,7 @@ namespace InazumaSearch.Groonga
                 }
                 catch (System.Exception ex)
                 {
+                    if (RecoveryRequired) throw;
                     Logger.Warn(ex, "更新済み索引の退避データを削除できませんでした。次回起動時に再試行します。");
                 }
             }
