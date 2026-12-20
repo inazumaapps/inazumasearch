@@ -26,6 +26,9 @@ namespace InazumaSearch.Core.Crawl.Work
         /// </summary>
         public virtual IEnumerable<IgnoreSetting> IgnoreSettings { get; protected set; }
 
+        // 改名の再照合では、列挙失敗を空のフォルダとして扱わない。
+        internal bool RequireCompleteScan { get; set; }
+
         /// <summary>
         /// コンストラクタ
         /// </summary>
@@ -80,7 +83,7 @@ namespace InazumaSearch.Core.Crawl.Work
             var extractableExtNames = _app.GetExtractableExtNames();
 
             // 実行時、指定ディレクトリがすでに削除(もしくは移動)されている場合は、処理をスキップ
-            if (!Directory.Exists(DirPath))
+            if (!RequireCompleteScan && !Directory.Exists(DirPath))
             {
                 Logger.Debug($"Target directory not found - {DirPath}");
                 return;
@@ -90,7 +93,7 @@ namespace InazumaSearch.Core.Crawl.Work
 
             // 直下のサブフォルダを検索し、クロール対象のサブフォルダを取得
             var targetSubDirs = new List<string>();
-            ApplySubDirectories(DirPath, (subDirPath) =>
+            Scan(cToken, ApplySubDirectories, Directory.EnumerateDirectories, (subDirPath) =>
             {
                 // 無視設定に合致するフォルダはスキップ
                 if (IgnoreSettings.Any(s => s.IsMatch(subDirPath, true)))
@@ -109,12 +112,13 @@ namespace InazumaSearch.Core.Crawl.Work
             // サブフォルダに対するクロール処理をワークスタックに追加
             foreach (var subDirPath in targetSubDirs.Reverse<string>()) // フォルダパスが若い順から処理されるようにするため、逆順にする
             {
-                workStack.Push(new DirectoryCrawl(_app, IsBackgroundCrawl, subDirPath, IgnoreSettings, AlreadyDBRecordMap));
+                workStack.Push(new DirectoryCrawl(_app, IsBackgroundCrawl, subDirPath, IgnoreSettings, AlreadyDBRecordMap)
+                { RequireCompleteScan = RequireCompleteScan });
             }
 
             // 直下のファイルを検索し、登録対象の文書ファイルを取得
             var targetFilePaths = new List<string>();
-            ApplyFiles(DirPath, (filePath) =>
+            Scan(cToken, ApplyFiles, Directory.EnumerateFiles, (filePath) =>
             {
                 // ファイルの拡張子を "txt" 形式で取得
                 var ext = Path.GetExtension(filePath).TrimStart('.').ToLower();
@@ -143,6 +147,21 @@ namespace InazumaSearch.Core.Crawl.Work
             foreach (var filePath in targetFilePaths.Reverse<string>()) // フォルダパスが若い順から処理されるようにするため、逆順にする
             {
                 workStack.Push(new DocumentFileUpdate(_app, IsBackgroundCrawl, filePath, AlreadyDBRecordMap));
+            }
+        }
+
+        // 再照合時だけ、列挙中や除外判定中の例外を呼び出し元に返す。
+        private void Scan(CancellationToken cToken, Action<string, Action<string>> apply, Func<string, IEnumerable<string>> enumerate, Action<string> check)
+        {
+            if (!RequireCompleteScan)
+            {
+                apply(DirPath, check);
+                return;
+            }
+            foreach (var path in enumerate(DirPath))
+            {
+                cToken.ThrowIfCancellationRequested();
+                check(path);
             }
         }
     }

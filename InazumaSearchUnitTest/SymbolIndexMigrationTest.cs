@@ -206,7 +206,7 @@ namespace InazumaSearchUnitTest
         }
 
         /// <summary>テストホストの配置に依存せず、リポジトリ内のGroongaを利用する</summary>
-        private class FixtureManager : Manager
+        internal class FixtureManager : Manager
         {
             /// <summary>テスト用DBの保存先を設定する</summary>
             public FixtureManager(string directory) : base(directory, directory, false) { }
