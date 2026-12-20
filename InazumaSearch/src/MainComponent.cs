@@ -25,6 +25,7 @@ namespace InazumaSearch
 
         private void Application_ApplicationExit(object sender, EventArgs e)
         {
+            App?.GM?.CloseOnExit();
             NotifyIcon.Dispose();
         }
 
@@ -76,10 +77,15 @@ namespace InazumaSearch
         {
             try
             {
+                if (App.Crawler.TakeBackgroundFailure())
+                    Util.ShowErrorMessage("常駐クロールを停止しました。" + App.GM.RecoveryGuidance);
+
                 // 常駐クロールONの設定で、常駐クロールのプロセスが終了しており、かつ中断フラグがOFFなら再起動が必要
                 // 「再起動が必要」な状態が、少なくとも1 tick以上の期間続いていれば再起動する
                 var requiredReboot = (
                     App.UserSettings.AlwaysCrawlMode
+                    && App.Crawler.CanStartCrawl
+                    && !App.Crawler.ManualCrawlIsRunning
                     && !App.Crawler.AlwaysCrawlIsRunning
                     && !App.Crawler.AlwaysCrawlAutoRebootDisabled
                 );

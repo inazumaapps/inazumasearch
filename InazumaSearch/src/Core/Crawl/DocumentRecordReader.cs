@@ -26,7 +26,7 @@ namespace InazumaSearch.Core.Crawl
                 foreach (var record in page)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (record.Id <= lastId) throw new InvalidOperationException("文書一覧のID順が不正です。");
+                    if (record.Id <= lastId) throw new InvalidOperationException("データベースから登録済み文書の一覧を正常に取得できませんでした。（文書IDの順序異常）");
                     records.Add((string)record[Column.Documents.KEY], record);
                     lastId = record.Id;
                 }

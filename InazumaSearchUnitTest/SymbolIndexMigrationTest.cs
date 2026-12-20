@@ -52,8 +52,43 @@ namespace InazumaSearchUnitTest
         [TestCleanup]
         public void Cleanup()
         {
-            if (_manager != null && _manager.Booting) _manager.Shutdown();
+            if (_manager != null && _manager.Booting)
+            {
+                if (_manager.RecoveryRequired) _manager.CloseOnExit();
+                else _manager.Shutdown();
+            }
             if (_directory != null && Directory.Exists(_directory)) Directory.Delete(_directory, true);
+        }
+
+        [TestMethod]
+        public void ManagedChildExitKeepsReviewFileAndPreventsNewProcess()
+        {
+            _manager.Shutdown();
+            _manager.Boot();
+            _manager.Proc.Kill();
+            Assert.IsTrue(_manager.Proc.WaitForExit(10000));
+            var failure = Assert.ThrowsException<InazumaSearch.Groonga.Exceptions.GroongaFailure>(
+                () => _manager.Select(Table.Documents));
+            Assert.AreEqual(InazumaSearch.Groonga.Exceptions.FailureKind.Exit, failure.Kind);
+            StringAssert.Contains(failure.Diagnostic, "pid=" + _manager.Proc.Id);
+            _manager.CloseOnExit();
+            var next = new FixtureManager(_directory);
+            var blocked = Assert.ThrowsException<InazumaSearch.Groonga.Exceptions.GroongaFailure>(() => next.Boot());
+            Assert.AreEqual(InazumaSearch.Groonga.Exceptions.FailureKind.PendingReview, blocked.Kind);
+            Assert.IsNull(next.Proc);
+        }
+
+        [TestMethod]
+        public void ManagedProcessRestartsWithConfirmedData()
+        {
+            _manager.Shutdown();
+            _manager.Boot();
+            Assert.ThrowsException<InvalidOperationException>(() => _manager.Boot());
+            _manager.Load(new[] { new Dictionary<string, object> { { "_key", "persisted" }, { "body", "再起動" } } }, Table.Documents);
+            _manager.Reboot();
+            Assert.AreEqual(1L, Hits("再起動"));
+            _manager.Shutdown();
+            Assert.IsFalse(File.Exists(Path.Combine(_directory, ".inazuma-review")));
         }
 
         /// <summary>自動セットアップでは、同意が必要な更新を適用しない</summary>
@@ -176,13 +211,23 @@ namespace InazumaSearchUnitTest
             /// <summary>テスト用DBの保存先を設定する</summary>
             public FixtureManager(string directory) : base(directory, directory, false) { }
 
-            /// <summary>同梱のエンジンを検索して、隔離したDBを開く</summary>
+            public override string GroongaExePath
+            {
+                get
+                {
+                    var exe = Environment.GetEnvironmentVariable("INAZUMA_TEST_GROONGA");
+                    if (!string.IsNullOrEmpty(exe)) return exe;
+                    var root = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
+                    while (root != null && !File.Exists(Path.Combine(root.FullName, "InazumaSearch.sln"))) root = root.Parent;
+                    Assert.IsNotNull(root, "リポジトリ内でテストを実行してください。");
+                    return Path.Combine(root.FullName, "InazumaSearch", "externals", ApplicationEnvironment.GetPlatform(), "groonga", "bin", "groonga.exe");
+                }
+            }
+
+            // 旧版からの移行・中断を再現するため、旧版同様に確認ファイルを作らず開く。
             public void Start()
             {
-                var root = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
-                while (root != null && !File.Exists(Path.Combine(root.FullName, "InazumaSearch.sln"))) root = root.Parent;
-                Assert.IsNotNull(root, "リポジトリ内でテストを実行してください。");
-                var exe = Path.Combine(root.FullName, "InazumaSearch", "externals", ApplicationEnvironment.GetPlatform(), "groonga", "bin", "groonga.exe");
+                var exe = GroongaExePath;
                 Proc = Process.Start(new ProcessStartInfo(exe, (File.Exists(DBPath) ? "" : "-n ") + "\"" + DBPath + "\"")
                 {
                     UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
@@ -195,7 +240,7 @@ namespace InazumaSearchUnitTest
             public void Interrupt()
             {
                 Proc.Kill();
-                Proc.WaitForExit();
+                Assert.IsTrue(Proc.WaitForExit(10000));
                 Proc.Dispose();
                 Booting = false;
             }

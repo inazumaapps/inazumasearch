@@ -77,6 +77,15 @@ function executeSearch(
         // 検索中表示を消す
         $('#SEARCH-PROGRESS-BAR').css('opacity', '0');
 
+        if (!data) {
+            g_searchFinished = true;
+            g_searched = false;
+            $header.css('opacity', '1');
+            $('#SEARCH-RESULT-MESSAGE').text('検索できませんでした');
+            $('#SEARCH-RESULT-SUB-MESSAGE').text('');
+            return;
+        }
+
         // 検索結果部(見出)を表示
         if (hideSearchResult) $header.css('opacity', '1');
 
@@ -353,6 +362,11 @@ function displayNextPageResultsIfExists(){
         asyncApi.search(g_lastQueryObject, false, offset, g_lastSelectedFormatName, g_lastSelectedFolderLabel, g_lastSelectedOrder, g_lastSelectedView).then(function (resJson) {
             var data = JSON.parse(resJson);
 
+            if (!data) {
+                g_searchFinished = true;
+                $('#SEARCH-RESULT-SUB-MESSAGE').text('続きの検索結果を取得できませんでした。');
+                return;
+            }
             // 全結果の表示が完了していれば、完了フラグを立てる
             if (offset + data.pageSize >= data.nHits) {
                 g_searchFinished = true;
@@ -410,8 +424,9 @@ function updateFolderListOnCrawlModalAsync() {
     asyncApi.searchTargetDirectories('crawlFolderSelect').then(function (json) {
         var data = JSON.parse(json);
         if (data) {
+            if (data.errorMessage) api.showErrorMessage(data.errorMessage);
             for (dir of data.targetDirectories) {
-                addFolderToCrawlModal(dir.Path, dir.Label, data.fileCounts[dir.Path], !data.excludingFlags[dir.Path]);
+                addFolderToCrawlModal(dir.Path, dir.Label, data.fileCounts[dir.Path] ?? "取得不能", !data.excludingFlags[dir.Path]);
             }
         }
         $('#PROGRESS-BAR-IN-CRAWL-MODAL').hide();
@@ -595,7 +610,10 @@ $(async function () {
         asyncApi.getHighlightedBody(lastClickedKey, g_lastQueryObject.keyword, g_lastQueryObject.body).then(function (resJson) {
             if ($('#DISPLAY-HIGHLIGHT-MODAL').attr('data-token') === token) {
                 var res = JSON.parse(resJson);
-                if (res !== null) {
+                if (res && res.errorMessage) {
+                    $('#DISPLAY-HIGHLIGHT-MODAL').modal('close');
+                    api.showErrorMessage(res.errorMessage);
+                } else if (res !== null) {
                     $('#DISPLAY-HIGHLIGHT-MODAL .loading').hide();
                     $('#DISPLAY-HIGHLIGHT-MODAL .result').show();
                     $('.display-highlight-body').html(res.body);
@@ -832,6 +850,7 @@ $(async function () {
     });
 
     // DBの状態に応じたUI制御
+    if (dbState.countError) api.showErrorMessage(dbState.countError);
     if(dbState.targetFolderCount == 0){
         // 対象フォルダ登録なし
         $('#MESSAGE-AREA').show();
