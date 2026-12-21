@@ -139,7 +139,7 @@ namespace InazumaSearchUnitTest
             Assert.IsTrue(store.TryAddFolder(folder));
             Assert.IsFalse(store.TryAddFolder(new UserSetting.TargetFolder { Path = "c:/EXAMPLE/" }));
             int updates = 0;
-            Action update = () => updates++;
+            Func<Action> update = () => () => updates++;
             Assert.IsNull(store.ChangeLabel("other", folder.Revision, "x", update));
             var current = store.ChangeLabel("c:/example/", folder.Revision, "new", update);
             Assert.AreEqual("new", store.TargetFolders.Single().Label);
@@ -150,6 +150,21 @@ namespace InazumaSearchUnitTest
             Assert.IsNull(store.ChangeLabel(folder.Path, current, "stale", update));
             Assert.AreEqual(1, updates);
             Assert.AreEqual(4, store.Saves);
+        }
+
+        [TestMethod]
+        public void LabelReadFailurePreservesSettingsAndSkipsWrite()
+        {
+            var manager = new Fake(directory, Corrupt);
+            var app = new TestApp(manager);
+            var store = new FolderStore();
+            var folder = new UserSetting.TargetFolder { Path = "example", Label = "old" };
+            store.TryAddFolder(folder);
+            Fails(() => store.ChangeLabel(folder.Path, folder.Revision, "new", app.PrepareDocumentFolderLabels),
+                FailureKind.Corrupt);
+            Assert.AreEqual("old", store.TargetFolders.Single().Label);
+            Assert.AreEqual(1, store.Saves);
+            Assert.AreEqual(2, manager.Sent.Count);
         }
 
         [TestMethod]

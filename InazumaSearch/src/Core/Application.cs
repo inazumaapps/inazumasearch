@@ -824,14 +824,32 @@ namespace InazumaSearch.Core
         /// </summary>
         public virtual void UpdateDocumentFolderLabels()
         {
+            PrepareDocumentFolderLabels().Invoke();
+        }
+
+        // 設定保存前に対象を確定し、保存成功後に新しいラベルを反映する。
+        internal Action PrepareDocumentFolderLabels()
+        {
             var selectRes = GM.Select(
                   Table.Documents
-                , outputColumns: new[] { Column.Documents.KEY, Column.Documents.FILE_PATH }
+                , outputColumns: new[] { Column.Documents.KEY }
                 , limit: -1
                 , sortKeys: new[] { Column.Documents.KEY }
             );
 
-            var documentKeys = selectRes.SearchResult.Records.Select((r) => (string)r.Key);
+            var result = selectRes.SearchResult;
+            var documentKeys = new HashSet<string>();
+            if (result.Records.Count != result.NHits) GM.RejectDocumentList();
+            foreach (var record in result.Records)
+            {
+                var key = record.Key as string;
+                if (string.IsNullOrEmpty(key) || !documentKeys.Add(key)) GM.RejectDocumentList();
+            }
+            return () => ApplyDocumentFolderLabels(documentKeys);
+        }
+
+        private void ApplyDocumentFolderLabels(IEnumerable<string> documentKeys)
+        {
             var values = new List<IDictionary<string, object>>();
             foreach (var key in documentKeys)
             {
@@ -850,7 +868,7 @@ namespace InazumaSearch.Core
                 values.Add(valueDict);
             }
 
-            GM.Load(table: Table.Documents, values: values);
+            if (values.Count > 0) GM.Load(table: Table.Documents, values: values);
         }
 
 

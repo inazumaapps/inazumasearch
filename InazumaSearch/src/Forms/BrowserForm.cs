@@ -339,7 +339,7 @@ namespace InazumaSearch.Forms
                         try
                         {
                             App.GM.EnsureAvailable();
-                            result = App.UserSettings.ChangeLabel(path, revision, label, App.UpdateDocumentFolderLabels);
+                            result = App.UserSettings.ChangeLabel(path, revision, label, App.PrepareDocumentFolderLabels);
                         }
                         catch (GroongaFailure ex) when (ex.IsExpected)
                         {

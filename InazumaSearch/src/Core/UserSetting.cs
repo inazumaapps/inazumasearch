@@ -74,7 +74,7 @@ namespace InazumaSearch.Core
             }
 
             private readonly object saveLock = new object();
-            internal readonly object FolderLock = new object();
+            private readonly object FolderLock = new object();
 
             public virtual void Save()
             {
@@ -211,12 +211,13 @@ namespace InazumaSearch.Core
                 }
             }
 
-            internal string ChangeLabel(string path, string revision, string label, Action updateDocuments)
+            internal string ChangeLabel(string path, string revision, string label, Func<Action> prepareUpdate)
             {
                 lock (FolderLock)
                 {
                     var target = FindFolder(path, revision);
                     if (target == null) return null;
+                    var updateDocuments = prepareUpdate();
                     var replacement = new TargetFolder { Path = target.Path, Type = target.Type,
                         Label = label, IgnoreSettingLines = target.IgnoreSettingLines };
                     var folders = new List<TargetFolder>(TargetFolders);
