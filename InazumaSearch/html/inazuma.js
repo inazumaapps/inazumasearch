@@ -6,6 +6,8 @@ var g_lastSelectedOrder = null;
 var g_lastSelectedView = null;
 var g_lastSearchOffset = 0;
 
+var searchGeneration = 0;
+var pageLoading = false;
 var g_searched = false;
 var g_searchFinished = false;
 
@@ -29,6 +31,7 @@ function handleDrop(e) {
 
 // フォルダドリルダウン（対象フォルダを変更して再検索）
 function folderDrilldown(folderPath){
+    if (!g_lastQueryObject || !folderPath) return;
     g_lastQueryObject.folderPath = folderPath;
 
     // 再検索
@@ -44,6 +47,10 @@ function executeSearch(
     , selectedOrder = null
     , selectedView = null
 ) {
+    if (!queryObject) return;
+    const generation = ++searchGeneration;
+    g_searched = false;
+    pageLoading = false;
     var $header = $('#SEARCH-RESULT-HEADER');
     var userSetting = JSON.parse(api.getUserSettings());
 
@@ -71,7 +78,8 @@ function executeSearch(
 
     // 検索実施
     $('#SEARCH-PROGRESS-BAR').css('opacity', '1');
-    asyncApi.search(g_lastQueryObject, true, 0, g_lastSelectedFormatName, g_lastSelectedFolderLabel, g_lastSelectedOrder, g_lastSelectedView).then(function (resJson) {
+    asyncApi.search(g_lastQueryObject, true, 0, g_lastSelectedFormatName, g_lastSelectedFolderLabel, g_lastSelectedOrder, g_lastSelectedView).catch(() => null).then(function (resJson) {
+        if (generation !== searchGeneration) return;
         var data = JSON.parse(resJson);
 
         // 検索中表示を消す
@@ -352,14 +360,18 @@ function displayResultRows_ListView(getJsonData, searchOffset){
 
 // 残りの検索結果があれば表示
 function displayNextPageResultsIfExists(){
+    if (!g_searched || !g_lastQueryObject || pageLoading || g_searchFinished) return;
+    const generation = searchGeneration;
     var userSetting = JSON.parse(api.getUserSettings());
     var pageSize = (g_lastSelectedView === 'list' ? userSetting.DisplayPageSizeForListView : userSetting.DisplayPageSizeForNormalView);
     var offset = g_lastSearchOffset + pageSize;
 
     if (offset > g_lastSearchOffset && !g_searchFinished) {
-        g_lastSearchOffset = offset;
+        pageLoading = true;
 
-        asyncApi.search(g_lastQueryObject, false, offset, g_lastSelectedFormatName, g_lastSelectedFolderLabel, g_lastSelectedOrder, g_lastSelectedView).then(function (resJson) {
+        asyncApi.search(g_lastQueryObject, false, offset, g_lastSelectedFormatName, g_lastSelectedFolderLabel, g_lastSelectedOrder, g_lastSelectedView).catch(() => null).then(function (resJson) {
+            if (generation !== searchGeneration) return;
+            pageLoading = false;
             var data = JSON.parse(resJson);
 
             if (!data) {
@@ -373,6 +385,7 @@ function displayNextPageResultsIfExists(){
             }
 
             // 検索結果の各行を表示
+            g_lastSearchOffset = offset;
             displayResultRows(data, g_lastSelectedView, offset);
         });
     }
@@ -531,7 +544,7 @@ $(async function () {
                         , updated: ''
                     }
 
-                    asyncApi.search(queryObject, false, 0, null, null, null, null, true).then(function (resJson) {
+                    asyncApi.search(queryObject, false, 0, null, null, null, null, true).catch(() => null).then(function (resJson) {
                         if (resJson) {
                             var data = JSON.parse(resJson);
 
@@ -786,6 +799,7 @@ $(async function () {
     // フォルダ絞り込み
     $('#SEARCH-RESULT-HEADER').on('click', '.drilldown-folder-path-link', function(){
         // フォルダ絞り込みダイアログを開く
+        if (!g_lastQueryObject) return false;
         api.openSearchFolderDrilldownForm(g_lastQueryObject, g_lastSelectedFormatName || null, g_lastSelectedFolderLabel || null);
 
         return false;
@@ -794,6 +808,7 @@ $(async function () {
     // フォルダ絞り込み解除
     $('#SEARCH-RESULT-HEADER').on('click', '.drilldown-folder-path-reset-link', function(){
         // フォルダパスの絞り込みを解除して再検索
+        if (!g_lastQueryObject) return false;
         g_lastQueryObject.folderPath = null;
         executeSearch(g_lastQueryObject, true, g_lastSelectedFormatName || null, g_lastSelectedFolderLabel || null, g_lastSelectedOrder || null, g_lastSelectedView || null);
 

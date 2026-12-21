@@ -179,6 +179,11 @@ namespace InazumaSearch.Forms
                 , string selectedFolderLabel = null
             )
             {
+                if (!SearchEngine.Condition.IsValidQuery(queryObject))
+                {
+                    ShowErrorMessage("検索条件を入力してから絞り込んでください。");
+                    return;
+                }
                 var cond = new Core.SearchEngine.Condition(queryObject, selectedFormat, selectedFolderLabel);
                 OwnerForm.InvokeOnUIThread((owner) =>
                 {
@@ -602,8 +607,14 @@ namespace InazumaSearch.Forms
                         return null;
                     }
 
+                    if (!SearchEngine.Condition.IsValidQuery(queryObject))
+                    {
+                        if (!ignoreError) ReportFailure("検索キーワード、ファイル名、本文のいずれかを入力してください。");
+                        return null;
+                    }
+
                     // 再試行は読み取り専用のSelect内で行う。学習は一度だけ送る。
-                    if (learning && !App.GM.RecoveryRequired)
+                    if (learning && queryObject["keyword"] != null && !App.GM.RecoveryRequired)
                     {
                         try
                         {

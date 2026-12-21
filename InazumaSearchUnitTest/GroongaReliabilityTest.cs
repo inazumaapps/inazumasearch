@@ -134,6 +134,31 @@ namespace InazumaSearchUnitTest
         private const string Busy = "[[-1,1,0,\"secret system error[32]\"]]";
         private const string Syntax = "[[-63,1,0,\"secret\"]]";
         private const string Body = "[[-79,1,0,\"[Documents.body] failed to decompress secret\"]]";
+        [TestMethod]
+        public void InvalidSearchNeverLearnsOrSelects()
+        {
+            var manager = new Fake(directory);
+            var api = new TestApi(manager);
+            var query = Query();
+            Assert.IsNull(api.Search(null, learning: true));
+            Assert.IsNotNull(api.Notice);
+            api.Notice = null;
+            foreach (var key in query.Keys)
+            {
+                var invalid = Query();
+                invalid.Remove(key);
+                Assert.IsNull(api.Search(invalid, learning: true, ignoreError: true));
+            }
+            query["keyword"] = " ";
+            query["body"] = "";
+            Assert.IsNull(api.Search(query, learning: true, ignoreError: true));
+            Assert.IsNull(api.Notice);
+            Assert.AreEqual(1, manager.Sent.Count);
+            query["keyword"] = null;
+            query["fileName"] = "example";
+            Assert.IsTrue(SearchEngine.Condition.IsValidQuery(query));
+        }
+
         private static Dictionary<string, object> Query()
         {
             return new Dictionary<string, object>
