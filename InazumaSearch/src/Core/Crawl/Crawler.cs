@@ -294,15 +294,12 @@ namespace InazumaSearch.Core.Crawl
                     }
 
                     // ファイル変更イベントがあれば、対応するワークを生成
-                    if (fileWatcher.EventQueue.Count >= 1)
+                    var batch = fileWatcher.TakeEvents();
+                    if (batch != null)
                     {
-                        // 処理中に追加された通知は次のループに回す。
-                        for (var count = fileWatcher.EventQueue.Count; count > 0; count--)
+                        foreach (var evt in batch)
                         {
                             ctSource.Token.ThrowIfCancellationRequested();
-                            // キューの先頭にあるイベントを取得
-                            var evt = fileWatcher.EventQueue[0];
-                            fileWatcher.EventQueue.RemoveAt(0);
 
                             if (Logger.IsTraceEnabled)
                             {
