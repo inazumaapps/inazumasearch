@@ -6,7 +6,7 @@ namespace InazumaSearch.Groonga.Exceptions
     {
         Command, Corrupt, BodyDecompression, Compression, SharingViolation,
         Stopped, Start, PendingReview, Prepare, Send, Receive, EndOfStream, EmptyLine,
-        InvalidJson, InvalidHeader, InvalidBody, UnexpectedCount, Timeout, Exit
+        InvalidJson, InvalidHeader, InvalidBody, UnexpectedCount, Timeout, Exit, InvalidDocuments, PolicyBlocked, MissingExecutable, AccessDenied
     }
 
     // 例外は障害報告にも渡る。生の応答や入出力例外を保持しない。
@@ -57,6 +57,14 @@ namespace InazumaSearch.Groonga.Exceptions
                         return "検索DBが停止中です。DBの移動や更新が完了してから再度お試しください。";
                     case FailureKind.UnexpectedCount:
                         return "登録件数が一致せず、更新結果を確認できません。" + protect;
+                    case FailureKind.InvalidDocuments:
+                        return "文書一覧に重複または不整合が見つかりました。" + protect;
+                    case FailureKind.PolicyBlocked:
+                        return "Windows のアプリケーション制御により groonga.exe がブロックされました。配布元を確認し、管理者に実行ポリシーの確認を依頼してください。";
+                    case FailureKind.MissingExecutable:
+                        return "groonga.exe またはその保存先が見つかりません。インストール内容を確認してください。";
+                    case FailureKind.AccessDenied:
+                        return "groonga.exe を実行する権限がありません。管理者にアクセス権の確認を依頼してください。";
                     case FailureKind.Start:
                         return "検索DBを起動できません。保存先の権限と空き容量を確認してください。";
                     default:

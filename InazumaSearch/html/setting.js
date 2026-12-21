@@ -43,7 +43,8 @@ function handleDrop(e) {
     for (var i = 0, f; f = files[i]; i++) {
         console.log(f);
         console.log(f.path);
-        addFolder(f.path, "", "", 0, 0);
+        const added = JSON.parse(api.addTargetDirectory(f.path));
+        if (added) addFolder(f.path, "", added.pathHash, added.fileCount, 0, added.Revision);
     }
 
     $(this).removeClass('dropping');
@@ -51,8 +52,9 @@ function handleDrop(e) {
     return false;
 }
 
-function addFolder(path, label, pathHash, fileCount, ignoreSettingCount) {
+function addFolder(path, label, pathHash, fileCount, ignoreSettingCount, revision) {
     var $newItem = $('.folder-item.cloning-base').clone().removeClass('cloning-base');
+    $newItem.data('revision', revision);
     $newItem.attr('data-path-hash', pathHash);
     $newItem.find('.path').text(path);
     $newItem.find('.file-count').text(fileCount ?? '取得不能');
@@ -155,7 +157,9 @@ $(function () {
     $('body').on('change', '.folder-label-col input', function () {
         var $input = $(this);
         var $li = $input.closest('li');
-        api.updateFolderLabel($li.find('.path').text(), $input.val());
+        const revision = api.updateFolderLabel($li.find('.path').text(), $input.val(), $li.data('revision'));
+        if (revision) $li.data('revision', revision);
+        else location.reload();
         return false;
     });
 
@@ -178,8 +182,10 @@ $(function () {
 
     $('ul.collection').on('click', 'a.delete-link', function () {
         var $li = $(this).closest('li');
-        api.deleteTargetDirectory($li.find('.path').text());
-        $li.fadeOut();
+        if ($li.data('deleting')) return false;
+        $li.data('deleting', true);
+        if (api.deleteTargetDirectory($li.find('.path').text(), $li.data('revision'))) $li.remove();
+        else location.reload();
         return false;
     });
 
@@ -198,7 +204,7 @@ $(function () {
             var resultJson = api.addTargetDirectory(selectedPath);
             if (resultJson != null) {
                 var result = JSON.parse(resultJson);
-                addFolder(selectedPath, "", result.pathHash, result.fileCount, 0);
+                addFolder(selectedPath, "", result.pathHash, result.fileCount, 0, result.Revision);
             }
         }
         return false;
@@ -210,8 +216,8 @@ $(function () {
         var data = JSON.parse(json);
         if (data) {
             showCountError(data.errorMessage);
-            for (dir of data.targetDirectories) {
-                addFolder(dir.Path, dir.Label, data.pathHashes[dir.Path], data.fileCounts[dir.Path], data.ignoreSettingCounts[dir.Path]);
+            for (const [index, dir] of data.targetDirectories.entries()) {
+                addFolder(dir.Path, dir.Label, data.pathHashes[dir.Path], data.fileCounts[dir.Path], data.ignoreSettingCounts[dir.Path], data.revisions[index]);
             }
         }
 

@@ -20,6 +20,36 @@ namespace InazumaSearchUnitTest
         }
 
         [TestMethod]
+        public async Task ConcurrentBatchesKeepRenamePairsAndAllNotifications()
+        {
+            var watcher = new TestWatcher(new[] { "a", "b", "c", "d" });
+            var producers = Task.Run(() => Parallel.For(0, 4, root =>
+            {
+                for (int i = 0; i < 2000; ++i)
+                {
+                    var key = root + "/" + i;
+                    watcher.Enqueue(new FileSystemEvent { Path = key, Type = FileSystemEventType.DELETE },
+                        new FileSystemEvent { Path = key + "+", Type = FileSystemEventType.UPDATE });
+                    watcher.Enqueue(new FileSystemEvent { Path = key + "!", Type = FileSystemEventType.UPDATE });
+                }
+            }));
+            var seen = new HashSet<string>();
+            do
+            {
+                var batch = watcher.TakeEvents();
+                if (batch == null) { await Task.Yield(); continue; }
+                for (int i = 0; i < batch.Count; i++)
+                {
+                    Assert.IsTrue(seen.Add(batch[i].Path));
+                    if (batch[i].Type == FileSystemEventType.DELETE)
+                        Assert.AreEqual(batch[i].Path + "+", batch[i + 1].Path);
+                }
+            } while (!producers.IsCompleted || watcher.EventQueue.Count > 0);
+            await producers;
+            Assert.AreEqual(24000, seen.Count);
+        }
+
+        [TestMethod]
         public void StopCanBeCalledAgainDuringDisposal()
         {
             var watcher = new TestWatcher(new string[0]);

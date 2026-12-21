@@ -244,6 +244,7 @@ namespace InazumaSearch.Core.Crawl
                     new Work.RenameReconciliation(App, root).Execute(new Stack<IWork>(), new Result(), token, AlwaysCrawlProgress);
                 }
                 catch (OperationCanceledException) { throw; }
+                catch (Groonga.Exceptions.GroongaFailure) when (App.GM.RecoveryRequired) { throw; }
                 catch (Exception ex)
                 {
                     scheduled[root] = DateTime.UtcNow.AddSeconds(30);
@@ -264,7 +265,6 @@ namespace InazumaSearch.Core.Crawl
 
             // ワークスタックを初期化
             var workStack = new Stack<IWork>();
-            var workStackSet = new HashSet<IWork>(); // 処理の重複を確認するためのセット
 
             // 最初にフルクロールを実行
             workStack.Push(new Work.ManualCrawl(App, isBackgroundCrawl: true));
@@ -294,15 +294,12 @@ namespace InazumaSearch.Core.Crawl
                     }
 
                     // ファイル変更イベントがあれば、対応するワークを生成
-                    if (fileWatcher.EventQueue.Count >= 1)
+                    var batch = fileWatcher.TakeEvents();
+                    if (batch != null)
                     {
-                        // 処理中に追加された通知は次のループに回す。
-                        for (var count = fileWatcher.EventQueue.Count; count > 0; count--)
+                        foreach (var evt in batch)
                         {
                             ctSource.Token.ThrowIfCancellationRequested();
-                            // キューの先頭にあるイベントを取得
-                            var evt = fileWatcher.EventQueue[0];
-                            fileWatcher.EventQueue.RemoveAt(0);
 
                             if (Logger.IsTraceEnabled)
                             {
@@ -340,7 +337,6 @@ namespace InazumaSearch.Core.Crawl
 
                             // スタックに登録
                             workStack.Push(work);
-                            workStackSet.Add(work);
                             if (Logger.IsTraceEnabled)
                             {
                                 Logger.Trace("Work Push: {0}", work.TraceLogCaption);

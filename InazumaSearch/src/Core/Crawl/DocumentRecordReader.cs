@@ -12,7 +12,7 @@ namespace InazumaSearch.Core.Crawl
 
         internal static IDictionary<string, Groonga.RecordSet.Record> Read(
             Func<string, int, IList<Groonga.RecordSet.Record>> selectPage,
-            string filter, CancellationToken cancellationToken, Action coolDown)
+            string filter, CancellationToken cancellationToken, Action coolDown, Groonga.Manager manager = null)
         {
             var records = new Dictionary<string, Groonga.RecordSet.Record>();
             long lastId = 0;
@@ -26,9 +26,15 @@ namespace InazumaSearch.Core.Crawl
                 foreach (var record in page)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (record.Id <= lastId) throw new InvalidOperationException("データベースから登録済み文書の一覧を正常に取得できませんでした。（文書IDの順序異常）");
-                    records.Add((string)record[Column.Documents.KEY], record);
-                    lastId = record.Id;
+                    string key;
+                    long id;
+                    if (!record.TryGetDocumentIdentity(out id, out key) || id <= lastId || records.ContainsKey(key))
+                    {
+                        manager?.RejectDocumentList();
+                        throw new InvalidOperationException("登録済み文書の一覧に不整合があります。");
+                    }
+                    records.Add(key, record);
+                    lastId = id;
                 }
                 var finished = page.Count < PageSize;
                 page = null;

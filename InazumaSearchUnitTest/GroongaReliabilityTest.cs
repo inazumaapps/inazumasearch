@@ -57,6 +57,142 @@ namespace InazumaSearchUnitTest
             }
         }
 
+        private sealed class DeniedManager : Manager
+        {
+            internal int Code;
+            public override string GroongaExePath { get { return "groonga.exe"; } }
+            internal DeniedManager(string path) : base(path, path, false) { }
+            internal override void StartChild() { throw new System.ComponentModel.Win32Exception(Code); }
+        }
+
+        [DataTestMethod]
+        [DataRow(1260, FailureKind.PolicyBlocked)]
+        [DataRow(4551, FailureKind.PolicyBlocked)]
+        [DataRow(2, FailureKind.MissingExecutable)]
+        [DataRow(5, FailureKind.AccessDenied)]
+        [DataRow(999, FailureKind.Start)]
+        public void RejectedLaunchPreservesDatabase(int code, FailureKind kind)
+        {
+            Directory.CreateDirectory(directory);
+            var manager = new DeniedManager(directory) { Code = code };
+            File.WriteAllText(manager.DBPath, "original");
+            Fails(manager.Boot, kind);
+            manager.CloseOnExit();
+            Assert.IsFalse(manager.Booting);
+            Assert.AreEqual("original", File.ReadAllText(manager.DBPath));
+            Assert.AreEqual(kind == FailureKind.Start, File.Exists(Path.Combine(directory, Manager.ReviewFileName)));
+            if (kind != FailureKind.Start) new Fake(directory).CloseOnExit();
+        }
+
+        [DataTestMethod]
+        [DataRow(1)]
+        [DataRow(DocumentRecordReader.PageSize)]
+        public void DuplicateDocumentStopsUpdates(int firstPage)
+        {
+            var manager = new Fake(directory);
+            int next = 0;
+            Fails(() => DocumentRecordReader.Read((filter, limit) =>
+            {
+                var rows = new List<RecordSet.Record>();
+                while (rows.Count < limit && next <= firstPage)
+                {
+                    var key = next == firstPage ? 0 : next;
+                    rows.Add(new RecordSet.Record(new[] { "_id", "_key" },
+                        new[] { new RecordSet.Column(), new RecordSet.Column() },
+                        new JToken[] { ++next, "secret" + key }));
+                }
+                return rows;
+            }, null, CancellationToken.None, () => { }, manager), FailureKind.InvalidDocuments);
+            Assert.IsTrue(manager.RecoveryRequired);
+            Fails(() => manager.Load(table: Table.Documents, values: new[] { new Dictionary<string, object>() }), FailureKind.PendingReview);
+            Assert.AreEqual(1, manager.Sent.Count);
+        }
+
+        [DataTestMethod]
+        [DataRow("[[0,1,0],[[[2],[[\"_id\",\"UInt32\"],[\"_key\",\"ShortText\"]],[1,\"same\"],[2,\"same\"]]]]")]
+        [DataRow("[[0,1,0],[[[1],[[\"_id\",\"UInt32\"]],[1]]]]")]
+        [DataRow("[[0,1,0],[[[1],[[\"_id\",\"UInt32\"],[\"_key\",\"ShortText\"]],[null,\"key\"]]]]")]
+        [DataRow("[[0,1,0],[[[1],[]]]]")]
+        public void IncompleteManualListCannotSchedulePurge(string response)
+        {
+            var manager = new Fake(directory, response);
+            var stack = new Stack<IWork>();
+            var crawl = new ManualCrawl(new TestApp(manager), false);
+            Fails(() => crawl.Execute(stack, new Result(), CancellationToken.None), FailureKind.InvalidDocuments);
+            Assert.AreEqual(0, stack.Count);
+            Assert.IsTrue(manager.RecoveryRequired);
+            Assert.AreEqual(2, manager.Sent.Count);
+        }
+
+        private sealed class FolderStore : UserSetting.Store
+        {
+            internal int Saves;
+            internal FolderStore() : base(null) { }
+            public override void Save() { Saves++; }
+        }
+
+        [TestMethod]
+        public void FolderChangesRejectMissingAndStaleRowsBeforeSavingOrLoading()
+        {
+            var store = new FolderStore();
+            var folder = new UserSetting.TargetFolder { Path = @"C:\Example" };
+            Assert.IsTrue(store.TryAddFolder(folder));
+            Assert.IsFalse(store.TryAddFolder(new UserSetting.TargetFolder { Path = "c:/EXAMPLE/" }));
+            int updates = 0;
+            Func<Action> update = () => () => updates++;
+            Assert.IsNull(store.ChangeLabel("other", folder.Revision, "x", update));
+            var current = store.ChangeLabel("c:/example/", folder.Revision, "new", update);
+            Assert.AreEqual("new", store.TargetFolders.Single().Label);
+            Assert.IsFalse(store.TryDeleteFolder(folder.Path, folder.Revision));
+            Assert.IsTrue(store.TryDeleteFolder(folder.Path, current));
+            Assert.IsFalse(store.TryDeleteFolder(folder.Path, current));
+            Assert.IsTrue(store.TryAddFolder(new UserSetting.TargetFolder { Path = folder.Path }));
+            Assert.IsNull(store.ChangeLabel(folder.Path, current, "stale", update));
+            Assert.AreEqual(1, updates);
+            Assert.AreEqual(4, store.Saves);
+        }
+
+        [TestMethod]
+        public void LabelReadFailurePreservesSettingsAndSkipsWrite()
+        {
+            var manager = new Fake(directory, Corrupt);
+            var app = new TestApp(manager);
+            var store = new FolderStore();
+            var folder = new UserSetting.TargetFolder { Path = "example", Label = "old" };
+            store.TryAddFolder(folder);
+            Fails(() => store.ChangeLabel(folder.Path, folder.Revision, "new", app.PrepareDocumentFolderLabels),
+                FailureKind.Corrupt);
+            Assert.AreEqual("old", store.TargetFolders.Single().Label);
+            Assert.AreEqual(1, store.Saves);
+            Assert.AreEqual(2, manager.Sent.Count);
+        }
+
+        [TestMethod]
+        public void FolderSelectionEscapesScriptAndPreservesEmptySelection()
+        {
+            Assert.IsNull(BrowserForm.FolderArgument(null));
+            Assert.IsNull(BrowserForm.FolderArgument(" "));
+            var path = @"C:\Example's Folder";
+            Assert.AreEqual(path, JToken.Parse(BrowserForm.FolderArgument(path)).ToString());
+        }
+
+        [TestMethod]
+        public void OpeningResultHandlesMissingFolderAndLaunchFailure()
+        {
+            string opened = null;
+            Action<string> launch = dir => opened = dir;
+            foreach (var path in new[] { null, "", "bad\0path", "relative" })
+                Assert.IsNotNull(BrowserForm.TryOpenFolder(path, false, p => true, p => true, launch, launch));
+            var parent = Path.Combine(Path.GetTempPath(), "Example");
+            var file = Path.Combine(parent, "file.txt");
+            Assert.IsNotNull(BrowserForm.TryOpenFolder(file, false, p => false, p => true, launch, launch));
+            Assert.IsNull(opened);
+            Assert.IsNull(BrowserForm.TryOpenFolder(file, false, p => true, p => true, launch, launch));
+            Assert.AreEqual(parent, opened);
+            Assert.IsNotNull(BrowserForm.TryOpenFolder(file, false, p => true, p => true,
+                p => { throw new System.ComponentModel.Win32Exception(2); }, launch));
+        }
+
         private class TestApp : Application
         {
             // 汎用終了処理へ流れた例外はテスト自体を失敗させる。
@@ -83,6 +219,31 @@ namespace InazumaSearchUnitTest
         private const string Busy = "[[-1,1,0,\"secret system error[32]\"]]";
         private const string Syntax = "[[-63,1,0,\"secret\"]]";
         private const string Body = "[[-79,1,0,\"[Documents.body] failed to decompress secret\"]]";
+        [TestMethod]
+        public void InvalidSearchNeverLearnsOrSelects()
+        {
+            var manager = new Fake(directory);
+            var api = new TestApi(manager);
+            var query = Query();
+            Assert.IsNull(api.Search(null, learning: true));
+            Assert.IsNotNull(api.Notice);
+            api.Notice = null;
+            foreach (var key in query.Keys)
+            {
+                var invalid = Query();
+                invalid.Remove(key);
+                Assert.IsNull(api.Search(invalid, learning: true, ignoreError: true));
+            }
+            query["keyword"] = " ";
+            query["body"] = "";
+            Assert.IsNull(api.Search(query, learning: true, ignoreError: true));
+            Assert.IsNull(api.Notice);
+            Assert.AreEqual(1, manager.Sent.Count);
+            query["keyword"] = null;
+            query["fileName"] = "example";
+            Assert.IsTrue(SearchEngine.Condition.IsValidQuery(query));
+        }
+
         private static Dictionary<string, object> Query()
         {
             return new Dictionary<string, object>
@@ -93,6 +254,7 @@ namespace InazumaSearchUnitTest
         }
 
         [DataTestMethod]
+        [DataRow("[[-35,1,0,\"[normalize][nfkc] failed to allocate checks space\"]]", "メモリ", false)]
         [DataRow(Body, "文書本文", true)]
         [DataRow(Corrupt, "破損", true)]
         [DataRow("[[-79,1,0,\"compress secret\"]]", "圧縮データ", false)]
@@ -108,7 +270,7 @@ namespace InazumaSearchUnitTest
             Assert.AreEqual(text == "検索語", api.Notice.Contains("検索語"));
             Assert.IsFalse(api.Notice.Contains("secret"));
             Assert.AreEqual(blocked, manager.RecoveryRequired);
-            if (response.Contains("320")) Assert.AreEqual(2, manager.Sent.Count);
+            if (response.Contains("320") || response.Contains("-35")) Assert.AreEqual(2, manager.Sent.Count);
             api.Notice = null;
             Assert.IsNull(api.Search(Query(), ignoreError: true));
             Assert.IsNull(api.Notice);
