@@ -136,6 +136,32 @@ namespace InazumaSearchUnitTest
             Assert.AreEqual(4, store.Saves);
         }
 
+        [TestMethod]
+        public void FolderSelectionEscapesScriptAndPreservesEmptySelection()
+        {
+            Assert.IsNull(BrowserForm.FolderArgument(null));
+            Assert.IsNull(BrowserForm.FolderArgument(" "));
+            var path = @"C:\Example's Folder";
+            Assert.AreEqual(path, JToken.Parse(BrowserForm.FolderArgument(path)).ToString());
+        }
+
+        [TestMethod]
+        public void OpeningResultHandlesMissingFolderAndLaunchFailure()
+        {
+            string opened = null;
+            Action<string> launch = dir => opened = dir;
+            foreach (var path in new[] { null, "", "bad\0path", "relative" })
+                Assert.IsNotNull(BrowserForm.TryOpenFolder(path, false, p => true, p => true, launch, launch));
+            var parent = Path.Combine(Path.GetTempPath(), "Example");
+            var file = Path.Combine(parent, "file.txt");
+            Assert.IsNotNull(BrowserForm.TryOpenFolder(file, false, p => false, p => true, launch, launch));
+            Assert.IsNull(opened);
+            Assert.IsNull(BrowserForm.TryOpenFolder(file, false, p => true, p => true, launch, launch));
+            Assert.AreEqual(parent, opened);
+            Assert.IsNotNull(BrowserForm.TryOpenFolder(file, false, p => true, p => true,
+                p => { throw new System.ComponentModel.Win32Exception(2); }, launch));
+        }
+
         private class TestApp : Application
         {
             // 汎用終了処理へ流れた例外はテスト自体を失敗させる。

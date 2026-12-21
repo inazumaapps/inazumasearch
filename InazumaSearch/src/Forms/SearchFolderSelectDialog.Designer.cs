@@ -70,7 +70,7 @@
             // BtnDecide
             // 
             this.BtnDecide.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Right)));
-            this.BtnDecide.DialogResult = System.Windows.Forms.DialogResult.OK;
+            this.BtnDecide.Enabled = false;
             this.BtnDecide.Location = new System.Drawing.Point(210, 386);
             this.BtnDecide.Name = "BtnDecide";
             this.BtnDecide.Size = new System.Drawing.Size(105, 33);

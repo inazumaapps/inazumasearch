@@ -162,7 +162,7 @@ namespace InazumaSearch.Forms
                     var dialog = new SearchFolderSelectDialog(App, inputFolderPath);
                     var res = dialog.ShowDialog(owner);
 
-                    if (res == DialogResult.OK)
+                    if (res == DialogResult.OK && !string.IsNullOrWhiteSpace(dialog.SelectedFolderPath))
                     {
                         owner.SetSelectedFolderPath(dialog.SelectedFolderPath);
                     }
@@ -190,7 +190,7 @@ namespace InazumaSearch.Forms
                     var dialog = new SearchFolderSelectDialog(App, cond);
                     var res = dialog.ShowDialog(owner);
 
-                    if (res == DialogResult.OK)
+                    if (res == DialogResult.OK && !string.IsNullOrWhiteSpace(dialog.SelectedFolderPath))
                     {
                         owner.FolderDrilldown(dialog.SelectedFolderPath);
                     }
@@ -327,6 +327,12 @@ namespace InazumaSearch.Forms
                 string result = null;
                 OwnerForm.InvokeOnUIThread(f =>
                 {
+                    if (App.Crawler.ManualCrawlIsRunning || App.SymbolIndexMigrationIsRunning ||
+                        Core.Application.BootingBrowserForms.Any(form => ReferenceEquals(form.App, App) && form.manualCrawlStarting))
+                    {
+                        Util.ShowErrorMessage(f, "クロールや索引の更新が完了してからラベルを変更してください。");
+                        return;
+                    }
                     string error = null;
                     App.InvokeWithProgressFormWithoutAlwaysCrawl(f, "DBのラベル情報を更新中...", () =>
                     {
@@ -875,11 +881,19 @@ namespace InazumaSearch.Forms
                 Application = app;
             }
 
+            private static string ResultPath(IContextMenuParams parameters)
+            {
+                Uri url;
+                if (!parameters.TypeFlags.HasFlag(ContextMenuType.Link) ||
+                    !Uri.TryCreate(parameters.LinkUrl, UriKind.Absolute, out url) ||
+                    !url.Fragment.StartsWith("#FILE:", StringComparison.Ordinal)) return null;
+                return Uri.UnescapeDataString(url.Fragment.Substring(6));
+            }
+
             void IContextMenuHandler.OnBeforeContextMenu(IWebBrowser browserControl, IBrowser browser, IFrame frame, IContextMenuParams parameters, IMenuModel model)
             {
                 model.Clear();
-                if (parameters.TypeFlags.HasFlag(ContextMenuType.Link)
-                    && new Uri(parameters.LinkUrl).Fragment.StartsWith("#FILE:"))
+                if (!string.IsNullOrWhiteSpace(ResultPath(parameters)))
                 {
                     model.AddItem((CefMenuCommand)OpenFile, "開く");
                     model.AddSeparator();
@@ -918,13 +932,7 @@ namespace InazumaSearch.Forms
             {
                 return Application.ExecuteInExceptionCatcher<bool>(() =>
                 {
-                    string filePath = null;
-                    if (parameters.TypeFlags.HasFlag(ContextMenuType.Link)
-                        && new Uri(parameters.LinkUrl).Fragment.StartsWith("#FILE:"))
-                    {
-                        filePath = Uri.UnescapeDataString(new Uri(parameters.LinkUrl).Fragment.Replace("#FILE:", ""));
-                    }
-
+                    var filePath = ResultPath(parameters);
                     switch ((int)commandId)
                     {
                         case ShowDevTools:
@@ -934,12 +942,12 @@ namespace InazumaSearch.Forms
                             break;
 
                         case OpenFile:
-                            OwnerForm.OpenFileByResultSelect(filePath);
-                            break;
+                            OwnerForm.InvokeOnUIThread(f => f.OpenFileByResultSelect(filePath));
+                            return true;
 
                         case OpenFolder:
-                            Process.Start(Path.GetDirectoryName(filePath));
-                            break;
+                            OwnerForm.InvokeOnUIThread(f => f.OpenFolder(filePath, false));
+                            return true;
                     }
 
                     if ((int)commandId == ShowDevTools)
@@ -976,14 +984,6 @@ namespace InazumaSearch.Forms
 
                     }
 
-                    if ((int)commandId == OpenFile)
-                    {
-                    }
-                    if ((int)commandId == OpenFolder)
-                    {
-
-                    }
-
                     return false;
                 });
             }
@@ -1010,12 +1010,19 @@ namespace InazumaSearch.Forms
 
         protected virtual void SetSelectedFolderPath(string path)
         {
-            TryEvaluateJavaScriptAsync($"$('#ADVSEARCH-FOLDER-PATH').val('{path.Replace("\\", "\\\\")}'); M.updateTextFields();");
+            var value = FolderArgument(path);
+            if (value != null) TryEvaluateJavaScriptAsync($"$('#ADVSEARCH-FOLDER-PATH').val({value}); M.updateTextFields();");
+        }
+
+        internal static string FolderArgument(string path)
+        {
+            return string.IsNullOrWhiteSpace(path) ? null : JsonConvert.SerializeObject(path);
         }
 
         protected virtual void FolderDrilldown(string path)
         {
-            TryEvaluateJavaScriptAsync($"folderDrilldown('{path.Replace("\\", "\\\\")}');");
+            var value = FolderArgument(path);
+            if (value != null) TryEvaluateJavaScriptAsync($"folderDrilldown({value});");
         }
 
         protected virtual void CrawlStart(IEnumerable<string> targetDirPaths = null)
@@ -1146,7 +1153,7 @@ namespace InazumaSearch.Forms
         /// </summary>
         public virtual void OpenFileByResultSelect(string path)
         {
-            if (!File.Exists(path))
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
             {
                 Util.ShowErrorMessage(this,
                     "ファイルが存在しません。\n前回のクロール後に、移動または削除された可能性があるため、再度クロールを実行してください。"
@@ -1189,16 +1196,37 @@ namespace InazumaSearch.Forms
             }
         }
 
-        public void OpenFolder(string path)
+        public void OpenFolder(string path, bool selectFile = true)
         {
-            if (!File.Exists(path))
+            var error = TryOpenFolder(path, selectFile, dir => Directory.Exists(dir), file => File.Exists(file),
+                dir => Process.Start(dir), file => Process.Start("explorer.exe", $"/select,\"{file}\""));
+            if (error != null) Util.ShowErrorMessage(this, error);
+        }
+
+        internal static string TryOpenFolder(string path, bool selectFile, Func<string, bool> directoryExists,
+            Func<string, bool> fileExists, Action<string> open, Action<string> select)
+        {
+            const string unavailable = "フォルダを開けません。移動や削除、アクセス権、ネットワーク接続を確認してください。";
+            try
             {
-                Util.ShowErrorMessage(this,
-                    "ファイルが存在しません。\n前回のクロール後に、移動または削除された可能性があるため、再度クロールを実行してください。"
-                );
-                return;
+                if (string.IsNullOrWhiteSpace(path) || path.IndexOfAny(new[] { '\0', '"' }) >= 0 ||
+                    !Path.IsPathRooted(path)) return unavailable;
+                var parent = Path.GetDirectoryName(path);
+                if (string.IsNullOrWhiteSpace(parent) || !directoryExists(parent)) return unavailable;
+                if (selectFile)
+                {
+                    if (!fileExists(path)) return "ファイルが見つかりません。移動や削除、アクセス権を確認してください。";
+                    select(path);
+                }
+                else open(parent);
+                return null;
             }
-            Process.Start("explorer.exe", $"/select,\"{path}\"");
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception || ex is System.IO.IOException ||
+                ex is UnauthorizedAccessException || ex is System.Security.SecurityException ||
+                ex is ArgumentException || ex is NotSupportedException || ex is InvalidOperationException)
+            {
+                return unavailable + "\n" + ex.Message;
+            }
         }
 
         public virtual void InvokeOnUIThread(Action<BrowserForm> act)

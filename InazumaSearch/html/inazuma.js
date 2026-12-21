@@ -65,6 +65,7 @@ function executeSearch(
 
     // 既存の検索結果行を削除
     $('.generated-search-result-row').remove();
+    $('#SEARCH-RESULT-LOADING, #SCROLL-ADJUSTER').hide();
 
     // 検索結果部(見出)を隠す
     if (hideSearchResult) $header.css('opacity', '0');
@@ -376,6 +377,7 @@ function displayNextPageResultsIfExists(){
 
             if (!data) {
                 g_searchFinished = true;
+                $('#SEARCH-RESULT-LOADING').hide();
                 $('#SEARCH-RESULT-SUB-MESSAGE').text('続きの検索結果を取得できませんでした。');
                 return;
             }

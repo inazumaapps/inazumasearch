@@ -197,6 +197,7 @@ namespace InazumaSearch.Forms
         /// </summary>
         private void BtnDecide_Click(object sender, EventArgs e)
         {
+            if (string.IsNullOrWhiteSpace(SelectedFolderPath)) return;
             this.DialogResult = DialogResult.OK;
             if (Mode == SelectMode.CONDITION)
             {
@@ -221,6 +222,8 @@ namespace InazumaSearch.Forms
         protected virtual void UpdateFolderTree()
         {
             // ツリーを一度初期化
+            SelectedFolderPath = null;
+            BtnDecide.Enabled = false;
             TreeFolder.Nodes.Clear();
 
             // 検索条件に合致するフォルダパス情報を取得
@@ -414,8 +417,8 @@ namespace InazumaSearch.Forms
         /// </summary>
         private void TreeFolder_AfterSelect(object sender, TreeViewEventArgs e)
         {
-            var tag = (FolderNodeTag)e.Node.Tag;
-            SelectedFolderPath = tag.Path;
+            SelectedFolderPath = (e.Node?.Tag as FolderNodeTag)?.Path;
+            BtnDecide.Enabled = !string.IsNullOrWhiteSpace(SelectedFolderPath);
         }
 
         /// <summary>
