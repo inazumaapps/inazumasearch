@@ -220,6 +220,38 @@ namespace InazumaSearchUnitTest
         }
 
         [TestMethod]
+        public void ContinuousEventsAllowReconciliationAndStop()
+        {
+            var watcher = ((TestCrawler)app.Crawler).Watcher;
+            app.Crawler.StartAlwaysCrawl();
+            WaitForIdle(1);
+            using (var stop = new ManualResetEventSlim())
+            {
+                var producer = System.Threading.Tasks.Task.Run(() =>
+                {
+                    do
+                    {
+                        watcher.Enqueue(new FileSystemEvent { Type = FileSystemEventType.DELETE,
+                            TargetType = FileSystemEventTargetType.FILE, Path = At("missing.txt") });
+                    } while (!stop.Wait(25));
+                });
+                try
+                {
+                    Raise(null, "new.txt");
+                    Assert.IsTrue(SpinWait.SpinUntil(() => Volatile.Read(ref progress.Scans) >= 2,
+                        TimeSpan.FromSeconds(20)));
+                    Assert.IsTrue(app.Crawler.StopAlwaysCrawlIfRunningAsync().Wait(TimeSpan.FromSeconds(20)));
+                    Assert.IsFalse(app.Crawler.AlwaysCrawlIsRunning);
+                }
+                finally
+                {
+                    stop.Set();
+                    producer.GetAwaiter().GetResult();
+                }
+            }
+        }
+
+        [TestMethod]
         public void BurstAndAnotherMoveDuringScanTakeTwoScans()
         {
             var oldPath = At("old.txt");

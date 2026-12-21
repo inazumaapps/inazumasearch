@@ -108,6 +108,22 @@ namespace InazumaSearchUnitTest
             Assert.AreEqual(1, manager.Sent.Count);
         }
 
+        [DataTestMethod]
+        [DataRow("[[0,1,0],[[[2],[[\"_id\",\"UInt32\"],[\"_key\",\"ShortText\"]],[1,\"same\"],[2,\"same\"]]]]")]
+        [DataRow("[[0,1,0],[[[1],[[\"_id\",\"UInt32\"]],[1]]]]")]
+        [DataRow("[[0,1,0],[[[1],[[\"_id\",\"UInt32\"],[\"_key\",\"ShortText\"]],[null,\"key\"]]]]")]
+        [DataRow("[[0,1,0],[[[1],[]]]]")]
+        public void IncompleteManualListCannotSchedulePurge(string response)
+        {
+            var manager = new Fake(directory, response);
+            var stack = new Stack<IWork>();
+            var crawl = new ManualCrawl(new TestApp(manager), false);
+            Fails(() => crawl.Execute(stack, new Result(), CancellationToken.None), FailureKind.InvalidDocuments);
+            Assert.AreEqual(0, stack.Count);
+            Assert.IsTrue(manager.RecoveryRequired);
+            Assert.AreEqual(2, manager.Sent.Count);
+        }
+
         private sealed class FolderStore : UserSetting.Store
         {
             internal int Saves;

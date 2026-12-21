@@ -26,14 +26,15 @@ namespace InazumaSearch.Core.Crawl
                 foreach (var record in page)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var key = record.Key as string;
-                    if (record.Id <= lastId || string.IsNullOrEmpty(key) || records.ContainsKey(key))
+                    string key;
+                    long id;
+                    if (!record.TryGetDocumentIdentity(out id, out key) || id <= lastId || records.ContainsKey(key))
                     {
                         manager?.RejectDocumentList();
                         throw new InvalidOperationException("登録済み文書の一覧に不整合があります。");
                     }
                     records.Add(key, record);
-                    lastId = record.Id;
+                    lastId = id;
                 }
                 var finished = page.Count < PageSize;
                 page = null;
