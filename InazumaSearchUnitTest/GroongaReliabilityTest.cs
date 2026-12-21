@@ -57,6 +57,57 @@ namespace InazumaSearchUnitTest
             }
         }
 
+        private sealed class DeniedManager : Manager
+        {
+            internal int Code;
+            public override string GroongaExePath { get { return "groonga.exe"; } }
+            internal DeniedManager(string path) : base(path, path, false) { }
+            internal override void StartChild() { throw new System.ComponentModel.Win32Exception(Code); }
+        }
+
+        [DataTestMethod]
+        [DataRow(1260, FailureKind.PolicyBlocked)]
+        [DataRow(4551, FailureKind.PolicyBlocked)]
+        [DataRow(2, FailureKind.MissingExecutable)]
+        [DataRow(5, FailureKind.AccessDenied)]
+        [DataRow(999, FailureKind.Start)]
+        public void RejectedLaunchPreservesDatabase(int code, FailureKind kind)
+        {
+            Directory.CreateDirectory(directory);
+            var manager = new DeniedManager(directory) { Code = code };
+            File.WriteAllText(manager.DBPath, "original");
+            Fails(manager.Boot, kind);
+            manager.CloseOnExit();
+            Assert.IsFalse(manager.Booting);
+            Assert.AreEqual("original", File.ReadAllText(manager.DBPath));
+            Assert.AreEqual(kind == FailureKind.Start, File.Exists(Path.Combine(directory, Manager.ReviewFileName)));
+            if (kind != FailureKind.Start) new Fake(directory).CloseOnExit();
+        }
+
+        [DataTestMethod]
+        [DataRow(1)]
+        [DataRow(DocumentRecordReader.PageSize)]
+        public void DuplicateDocumentStopsUpdates(int firstPage)
+        {
+            var manager = new Fake(directory);
+            int next = 0;
+            Fails(() => DocumentRecordReader.Read((filter, limit) =>
+            {
+                var rows = new List<RecordSet.Record>();
+                while (rows.Count < limit && next <= firstPage)
+                {
+                    var key = next == firstPage ? 0 : next;
+                    rows.Add(new RecordSet.Record(new[] { "_id", "_key" },
+                        new[] { new RecordSet.Column(), new RecordSet.Column() },
+                        new JToken[] { ++next, "secret" + key }));
+                }
+                return rows;
+            }, null, CancellationToken.None, () => { }, manager), FailureKind.InvalidDocuments);
+            Assert.IsTrue(manager.RecoveryRequired);
+            Fails(() => manager.Load(table: Table.Documents, values: new[] { new Dictionary<string, object>() }), FailureKind.PendingReview);
+            Assert.AreEqual(1, manager.Sent.Count);
+        }
+
         private class TestApp : Application
         {
             // 汎用終了処理へ流れた例外はテスト自体を失敗させる。
@@ -93,6 +144,7 @@ namespace InazumaSearchUnitTest
         }
 
         [DataTestMethod]
+        [DataRow("[[-35,1,0,\"[normalize][nfkc] failed to allocate checks space\"]]", "メモリ", false)]
         [DataRow(Body, "文書本文", true)]
         [DataRow(Corrupt, "破損", true)]
         [DataRow("[[-79,1,0,\"compress secret\"]]", "圧縮データ", false)]
@@ -108,7 +160,7 @@ namespace InazumaSearchUnitTest
             Assert.AreEqual(text == "検索語", api.Notice.Contains("検索語"));
             Assert.IsFalse(api.Notice.Contains("secret"));
             Assert.AreEqual(blocked, manager.RecoveryRequired);
-            if (response.Contains("320")) Assert.AreEqual(2, manager.Sent.Count);
+            if (response.Contains("320") || response.Contains("-35")) Assert.AreEqual(2, manager.Sent.Count);
             api.Notice = null;
             Assert.IsNull(api.Search(Query(), ignoreError: true));
             Assert.IsNull(api.Notice);

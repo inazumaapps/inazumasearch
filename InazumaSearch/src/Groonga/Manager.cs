@@ -158,7 +158,16 @@ namespace InazumaSearch.Groonga
             Proc.StartInfo.CreateNoWindow = true;
 
             Proc.ErrorDataReceived += Proc_ErrorDataReceived;
-            try { Proc.Start(); }
+            try { StartChild(); }
+            catch (System.ComponentModel.Win32Exception ex) when (StartFailure(ex.NativeErrorCode) != FailureKind.Start)
+            {
+                // UseShellExecute=false。CreateProcess が拒否された場合だけ今回の確認ファイルを解放する。
+                Proc.Dispose();
+                Proc = null;
+                System.IO.File.Delete(guardPath);
+                guardPath = null;
+                throw new GroongaFailure(StartFailure(ex.NativeErrorCode));
+            }
             catch
             {
                 Proc.Dispose();
@@ -166,6 +175,25 @@ namespace InazumaSearch.Groonga
                 throw;
             }
             Proc.BeginErrorReadLine();
+        }
+
+        internal virtual void StartChild() { Proc.Start(); }
+
+        private static FailureKind StartFailure(int code)
+        {
+            switch (code)
+            {
+                case 1260: // ERROR_ACCESS_DISABLED_BY_POLICY
+                case 4551: // ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION
+                    return FailureKind.PolicyBlocked;
+                case 2:
+                case 3:
+                    return FailureKind.MissingExecutable;
+                case 5:
+                    return FailureKind.AccessDenied;
+                default:
+                    return FailureKind.Start;
+            }
         }
 
         internal virtual bool Exited { get { return Proc.HasExited; } }

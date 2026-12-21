@@ -148,21 +148,28 @@ namespace InazumaSearch.Core.Crawl
         protected IDictionary<string, Groonga.RecordSet.Record> ReadDocumentRecords(
             string filter, CancellationToken cancellationToken)
         {
-            return DocumentRecordReader.Read((pageFilter, pageSize) => _app.GM.Select(
-                  Table.Documents
-                , outputColumns: new[] {
-                          Groonga.VColumn.ID
-                        , Column.Documents.KEY
-                        , Column.Documents.FILE_UPDATED_AT
-                        , Column.Documents.SIZE
-                        , Column.Documents.FILE_PATH
-                        , Column.Documents.APPLICATION_MAJOR_VERSION_ON_UPDATED
-                        , Column.Documents.APPLICATION_MINOR_VERSION_ON_UPDATED
-                }
-                , limit: pageSize
-                , filter: pageFilter
-                , sortKeys: new[] { Groonga.VColumn.ID }
-            ).SearchResult.Records, filter, cancellationToken, () => InsertCoolTime(50));
+            var manager = _app.GM;
+            return DocumentRecordReader.Read((pageFilter, pageSize) =>
+            {
+                var result = manager.Select(
+                      Table.Documents
+                    , outputColumns: new[] {
+                              Groonga.VColumn.ID
+                            , Column.Documents.KEY
+                            , Column.Documents.FILE_UPDATED_AT
+                            , Column.Documents.SIZE
+                            , Column.Documents.FILE_PATH
+                            , Column.Documents.APPLICATION_MAJOR_VERSION_ON_UPDATED
+                            , Column.Documents.APPLICATION_MINOR_VERSION_ON_UPDATED
+                    }
+                    , limit: pageSize
+                    , filter: pageFilter
+                    , sortKeys: new[] { Groonga.VColumn.ID }
+                ).SearchResult;
+                if (result.Records.Count != Math.Min(result.NHits, pageSize))
+                    manager.RejectDocumentList();
+                return result.Records;
+            }, filter, cancellationToken, () => InsertCoolTime(50), manager);
 
         }
 
