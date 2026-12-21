@@ -108,6 +108,34 @@ namespace InazumaSearchUnitTest
             Assert.AreEqual(1, manager.Sent.Count);
         }
 
+        private sealed class FolderStore : UserSetting.Store
+        {
+            internal int Saves;
+            internal FolderStore() : base(null) { }
+            public override void Save() { Saves++; }
+        }
+
+        [TestMethod]
+        public void FolderChangesRejectMissingAndStaleRowsBeforeSavingOrLoading()
+        {
+            var store = new FolderStore();
+            var folder = new UserSetting.TargetFolder { Path = @"C:\Example" };
+            Assert.IsTrue(store.TryAddFolder(folder));
+            Assert.IsFalse(store.TryAddFolder(new UserSetting.TargetFolder { Path = "c:/EXAMPLE/" }));
+            int updates = 0;
+            Action update = () => updates++;
+            Assert.IsNull(store.ChangeLabel("other", folder.Revision, "x", update));
+            var current = store.ChangeLabel("c:/example/", folder.Revision, "new", update);
+            Assert.AreEqual("new", store.TargetFolders.Single().Label);
+            Assert.IsFalse(store.TryDeleteFolder(folder.Path, folder.Revision));
+            Assert.IsTrue(store.TryDeleteFolder(folder.Path, current));
+            Assert.IsFalse(store.TryDeleteFolder(folder.Path, current));
+            Assert.IsTrue(store.TryAddFolder(new UserSetting.TargetFolder { Path = folder.Path }));
+            Assert.IsNull(store.ChangeLabel(folder.Path, current, "stale", update));
+            Assert.AreEqual(1, updates);
+            Assert.AreEqual(4, store.Saves);
+        }
+
         private class TestApp : Application
         {
             // 汎用終了処理へ流れた例外はテスト自体を失敗させる。

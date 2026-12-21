@@ -226,18 +226,17 @@ namespace InazumaSearch.Forms
             {
                 return App.ExecuteInExceptionCatcher(() =>
                 {
-                    var folders = App.UserSettings.TargetFolders;
-
-                    // 同じフォルダパスが登録されていればエラー
-                    if (folders.Any(f => f.Path == path))
+                    if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
                     {
-                        ShowErrorMessage("すでに登録済みのフォルダです。");
+                        ShowErrorMessage("アクセスできるフォルダを指定してください。");
                         return null;
                     }
-
-                    // 同じフォルダパスが存在しなければ追加
-                    folders.Add(new UserSetting.TargetFolder() { Path = path, Type = UserSetting.TargetFolderType.DocumentFile });
-                    App.UserSettings.SaveTargetFolders(folders);
+                    var folder = new UserSetting.TargetFolder { Path = path, Type = UserSetting.TargetFolderType.DocumentFile };
+                    if (!App.UserSettings.TryAddFolder(folder))
+                    {
+                        ShowErrorMessage("フォルダが未指定か、すでに登録済みです。");
+                        return null;
+                    }
 
                     // 常駐クロール実行中であれば再起動
                     App.RestartAlwaysCrawlIfRunning(OwnerForm);
@@ -248,7 +247,7 @@ namespace InazumaSearch.Forms
                     {
                         ShowErrorMessage("フォルダは追加しましたが、文書数を取得できません。" + ex.Guidance);
                     }
-                    return JsonConvert.SerializeObject(new { fileCount, pathHash = Util.HexDigest(App.HashProvider, path) });
+                    return JsonConvert.SerializeObject(new { fileCount, folder.Revision, pathHash = Util.HexDigest(App.HashProvider, path) });
                 });
 
             }
@@ -256,17 +255,13 @@ namespace InazumaSearch.Forms
             /// <summary>
             /// 検索対象フォルダを削除する
             /// </summary>
-            public void DeleteTargetDirectory(string path)
+            public bool DeleteTargetDirectory(string path, string revision)
             {
-                App.ExecuteInExceptionCatcher(() =>
+                return App.ExecuteInExceptionCatcher<bool>(() =>
                 {
-
-                    var folders = App.UserSettings.TargetFolders;
-                    folders.Remove(folders.First(f => f.Path == path));
-                    App.UserSettings.SaveTargetFolders(folders);
-
-                    // 常駐クロール実行中であれば再起動
+                    if (!App.UserSettings.TryDeleteFolder(path, revision)) return false;
                     App.RestartAlwaysCrawlIfRunning(OwnerForm);
+                    return true;
                 });
             }
 
@@ -279,11 +274,15 @@ namespace InazumaSearch.Forms
                     var folders = App.UserSettings.TargetFolders.OrderByDescending(folder => folder.Path.Length);
 
                     // クリックしたファイルについて、どの対象フォルダに存在するかを特定（最もパスが長い＝階層が深いものを優先）
-                    var dirPath = Path.GetDirectoryName(path);
-                    var baseDirPath = folders.First(folder => dirPath.ToLower().StartsWith(folder.Path.ToLower())).Path;
-
-                    // 無視設定ダイアログを開く
-                    var relPath = path.Substring(baseDirPath.Length + 1);
+                    var folder = folders.FirstOrDefault(item => path.StartsWith(
+                        item.Path.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase));
+                    if (folder == null)
+                    {
+                        Util.ShowErrorMessage(form, "対象フォルダが登録されていません。設定を確認してください。");
+                        return;
+                    }
+                    var baseDirPath = folder.Path;
+                    var relPath = path.Substring(baseDirPath.TrimEnd('\\').Length + 1);
                     var defaultPattern = (relPath.Contains(@"\") ? relPath : $@"\{relPath}");
                     var dialog = new IgnoreEditForm(IgnoreEditForm.EditMode.APPEND, baseDirPath, defaultPattern, App);
                     var res = dialog.ShowDialog(form);
@@ -322,22 +321,28 @@ namespace InazumaSearch.Forms
 
             }
 
-            public void UpdateFolderLabel(string path, string label)
+            public string UpdateFolderLabel(string path, string label, string revision)
             {
-                // 既存データのラベル値を更新
-                OwnerForm.InvokeOnUIThread((f) =>
+                if (App.UserSettings.FindFolder(path, revision) == null) return null;
+                string result = null;
+                OwnerForm.InvokeOnUIThread(f =>
                 {
-                    // クロール中の場合は停止してから処理
+                    string error = null;
                     App.InvokeWithProgressFormWithoutAlwaysCrawl(f, "DBのラベル情報を更新中...", () =>
                     {
-                        var folders = App.UserSettings.TargetFolders;
-                        var folder = folders.First(f2 => f2.Path == path);
-                        folder.Label = label;
-
-                        App.UserSettings.Save();
-                        App.UpdateDocumentFolderLabels();
+                        try
+                        {
+                            App.GM.EnsureAvailable();
+                            result = App.UserSettings.ChangeLabel(path, revision, label, App.UpdateDocumentFolderLabels);
+                        }
+                        catch (GroongaFailure ex) when (ex.IsExpected)
+                        {
+                            error = "文書へのラベル反映を確認できません。設定と検索結果を確認してください。" + ex.Guidance;
+                        }
                     });
+                    if (error != null) Util.ShowErrorMessage(f, error);
                 });
+                return result;
             }
         }
 
@@ -421,7 +426,7 @@ namespace InazumaSearch.Forms
                         excludingFlags[folder.Path] = (App.UserSettings.LastExcludingDirPaths != null && App.UserSettings.LastExcludingDirPaths.Contains(folder.Path));
                     }
 
-                    return JsonConvert.SerializeObject(new { targetDirectories, pathHashes, fileCounts, ignoreSettingCounts, excludingFlags, errorMessage });
+                    return JsonConvert.SerializeObject(new { targetDirectories, revisions = targetDirectories.Select(d => d.Revision), pathHashes, fileCounts, ignoreSettingCounts, excludingFlags, errorMessage });
                 });
             }
 

@@ -782,7 +782,7 @@ namespace InazumaSearch.Core
             });
 
             // 進捗状況ダイアログを開き、メイン処理を実行
-            var pf = new ProgressForm(mainTask, caption);
+            var pf = new ProgressForm(mainTask, caption) { PreventCloseWhileRunning = true };
             pf.ShowDialog(ownerForm);
 
             // ユーザー設定で常駐クロールがONの場合、メイン処理完了後に常駐クロールを再開
