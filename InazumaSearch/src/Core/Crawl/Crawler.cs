@@ -75,7 +75,8 @@ namespace InazumaSearch.Core.Crawl
         /// <summary>
         /// 常駐クロールプロセスの自動再起動停止フラグ
         /// </summary>
-        public virtual bool AlwaysCrawlAutoRebootDisabled { get; protected set; } = false;
+        public virtual bool AlwaysCrawlAutoRebootDisabled => Volatile.Read(ref autoRebootSuppressions) > 0;
+        private int autoRebootSuppressions;
 
         /// <summary>
         /// 手動クロールの処理状態を表すオブジェクト（一度も実行していない場合はnull）
@@ -275,6 +276,7 @@ namespace InazumaSearch.Core.Crawl
 
             var scheduled = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
             var renamePoll = System.Diagnostics.Stopwatch.StartNew();
+            var watcherPoll = System.Diagnostics.Stopwatch.StartNew();
 
             // ワークスタックを初期化
             var workStack = new Stack<IWork>();
@@ -298,6 +300,13 @@ namespace InazumaSearch.Core.Crawl
                 {
                     ctSource.Token.ThrowIfCancellationRequested();
                     App.GM.EnsureAvailable();
+
+                    // 通知が続いていても、切断中のルートだけは定期的に監視を再開する。
+                    if (watcherPoll.ElapsedMilliseconds >= 5000)
+                    {
+                        fileWatcher.Start();
+                        watcherPoll.Restart();
+                    }
 
                     // 通常通知が途切れなくても、ワークの合間に一定間隔で保留分を処理する。
                     if (renamePoll.ElapsedMilliseconds >= 1000)
@@ -334,7 +343,7 @@ namespace InazumaSearch.Core.Crawl
                             }
                             else if (evt.Type == FileSystemEventType.DELETE)
                             {
-                                if (evt.TargetType == FileSystemEventTargetType.FILE)
+                                if (evt.TargetType == null || evt.TargetType == FileSystemEventTargetType.FILE)
                                 {
                                     work = new Work.DBDocumentDelete(App, true, evt.Path);
 
@@ -373,19 +382,6 @@ namespace InazumaSearch.Core.Crawl
                         {
                             Thread.Sleep(1000);
                             ctSource.Token.ThrowIfCancellationRequested(); // キャンセル受付
-                        }
-
-                        // ファイル監視オブジェクトを再起動
-                        try
-                        {
-                            fileWatcher.Restart();
-                        }
-                        catch (Exception ex) when ((scheduled.Count > 0 || fileWatcher.HasPendingRenameRoots)
-                            && (ex is System.IO.IOException || ex is UnauthorizedAccessException
-                                || ex is ArgumentException || ex is System.ComponentModel.Win32Exception))
-                        {
-                            // 共有切断中でも再照合を失わず、次の待機後に再起動を試みる。
-                            Logger.Warn(ex, "改名通知の再照合待ちにファイル監視の再起動に失敗");
                         }
                     }
                 }
@@ -448,17 +444,14 @@ namespace InazumaSearch.Core.Crawl
         /// <param name="mainProc">実行する処理</param>
         public virtual void DisableAlwaysCrawlAutoReboot(Action mainProc)
         {
-            var oldFlag = AlwaysCrawlAutoRebootDisabled;
+            Interlocked.Increment(ref autoRebootSuppressions);
             try
             {
-                Logger.Debug("常駐クロールプロセスの自動再起動を無効化");
-                AlwaysCrawlAutoRebootDisabled = true;
                 mainProc.Invoke();
             }
             finally
             {
-                Logger.Debug("常駐クロールプロセスの自動再起動を復帰 (value = {0})", oldFlag);
-                AlwaysCrawlAutoRebootDisabled = oldFlag;
+                Interlocked.Decrement(ref autoRebootSuppressions);
             }
         }
 
@@ -468,17 +461,14 @@ namespace InazumaSearch.Core.Crawl
         /// <param name="mainProc">実行する処理</param>
         public virtual async Task DisableAlwaysCrawlAutoRebootAsync(Func<Task> mainProc)
         {
-            var oldFlag = AlwaysCrawlAutoRebootDisabled;
+            Interlocked.Increment(ref autoRebootSuppressions);
             try
             {
-                Logger.Debug("常駐クロールプロセスの自動再起動を無効化");
-                AlwaysCrawlAutoRebootDisabled = true;
                 await mainProc();
             }
             finally
             {
-                Logger.Debug("常駐クロールプロセスの自動再起動を復帰 (value = {0})", oldFlag);
-                AlwaysCrawlAutoRebootDisabled = oldFlag;
+                Interlocked.Decrement(ref autoRebootSuppressions);
             }
         }
     }

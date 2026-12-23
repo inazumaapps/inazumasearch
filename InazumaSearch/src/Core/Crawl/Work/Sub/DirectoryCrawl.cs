@@ -85,7 +85,8 @@ namespace InazumaSearch.Core.Crawl.Work
             // 実行時、指定ディレクトリがすでに削除(もしくは移動)されている場合は、処理をスキップ
             if (!RequireCompleteScan && !Directory.Exists(DirPath))
             {
-                Logger.Debug($"Target directory not found - {DirPath}");
+                Logger.Warn($"フォルダを確認できません - {DirPath}");
+                crawlResult.UnavailableDirectories.Add(DirPath);
                 return;
             }
 
@@ -93,7 +94,7 @@ namespace InazumaSearch.Core.Crawl.Work
 
             // 直下のサブフォルダを検索し、クロール対象のサブフォルダを取得
             var targetSubDirs = new List<string>();
-            Scan(cToken, ApplySubDirectories, Directory.EnumerateDirectories, (subDirPath) =>
+            Scan(cToken, crawlResult, Directory.EnumerateDirectories, (subDirPath) =>
             {
                 // 無視設定に合致するフォルダはスキップ
                 if (IgnoreSettings.Any(s => s.IsMatch(subDirPath, true)))
@@ -118,7 +119,7 @@ namespace InazumaSearch.Core.Crawl.Work
 
             // 直下のファイルを検索し、登録対象の文書ファイルを取得
             var targetFilePaths = new List<string>();
-            Scan(cToken, ApplyFiles, Directory.EnumerateFiles, (filePath) =>
+            Scan(cToken, crawlResult, Directory.EnumerateFiles, (filePath) =>
             {
                 // ファイルの拡張子を "txt" 形式で取得
                 var ext = Path.GetExtension(filePath).TrimStart('.').ToLower();
@@ -150,18 +151,22 @@ namespace InazumaSearch.Core.Crawl.Work
             }
         }
 
-        // 再照合時だけ、列挙中や除外判定中の例外を呼び出し元に返す。
-        private void Scan(CancellationToken cToken, Action<string, Action<string>> apply, Func<string, IEnumerable<string>> enumerate, Action<string> check)
+        // 通常走査は確認できない範囲を保存し、改名再照合はルート単位で再試行する。
+        private void Scan(CancellationToken cToken, Result result, Func<string, IEnumerable<string>> enumerate, Action<string> check)
         {
-            if (!RequireCompleteScan)
+            try
             {
-                apply(DirPath, check);
-                return;
+                foreach (var path in enumerate(DirPath))
+                {
+                    cToken.ThrowIfCancellationRequested();
+                    check(path);
+                }
             }
-            foreach (var path in enumerate(DirPath))
+            catch (Exception ex) when (!RequireCompleteScan && (ex is System.IO.IOException ||
+                ex is UnauthorizedAccessException || ex is System.ComponentModel.Win32Exception))
             {
-                cToken.ThrowIfCancellationRequested();
-                check(path);
+                result.UnavailableDirectories.Add(DirPath);
+                Logger.Warn(ex, "列挙できないフォルダの登録を維持します - {0}", DirPath);
             }
         }
     }

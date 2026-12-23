@@ -47,6 +47,7 @@ namespace InazumaSearch.Core.Crawl
         }
 
         private readonly object watcherLock = new object();
+        private readonly HashSet<string> unavailable = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
 
         private readonly object renameLock = new object();
         private readonly HashSet<string> pendingRenameRoots = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
@@ -60,11 +61,6 @@ namespace InazumaSearch.Core.Crawl
                 pendingRenameRoots.Clear();
                 return roots;
             }
-        }
-
-        internal bool HasPendingRenameRoots
-        {
-            get { lock (renameLock) return pendingRenameRoots.Count != 0; }
         }
 
         protected NLog.Logger logger;
@@ -83,33 +79,38 @@ namespace InazumaSearch.Core.Crawl
         {
             lock (watcherLock)
             {
-                if (watchers.Any()) return;
-
-                foreach (var targetDirPath in targetDirPaths)
+                foreach (var root in targetDirPaths)
                 {
-                    var watcher = new System.IO.FileSystemWatcher(targetDirPath)
+                    if (watchers.ContainsKey(root)) continue;
+                    System.IO.FileSystemWatcher watcher = null;
+                    try
                     {
-                        NotifyFilter =
-                            System.IO.NotifyFilters.LastWrite |
-                            System.IO.NotifyFilters.DirectoryName |
-                            System.IO.NotifyFilters.FileName |
-                            System.IO.NotifyFilters.Security |
-                            System.IO.NotifyFilters.Size |
-                            System.IO.NotifyFilters.Attributes,
-                        Filter = "" // すべてのファイルが対象
-                    };
-
-                    watcher.Created += Watcher_Created;
-                    watcher.Changed += Watcher_Changed;
-                    watcher.Renamed += Watcher_Renamed;
-                    watcher.Deleted += Watcher_Deleted;
-                    watcher.Error += Watcher_Error;
-
-                    watcher.IncludeSubdirectories = true;
-
-                    // イベントが届く前に登録し、エラー時の停止処理でも解放できるようにする
-                    watchers[targetDirPath] = watcher;
-                    watcher.EnableRaisingEvents = true;
+                        watcher = new System.IO.FileSystemWatcher(root);
+                        watcher.NotifyFilter = System.IO.NotifyFilters.LastWrite | System.IO.NotifyFilters.DirectoryName |
+                            System.IO.NotifyFilters.FileName | System.IO.NotifyFilters.Security |
+                            System.IO.NotifyFilters.Size | System.IO.NotifyFilters.Attributes;
+                        watcher.Filter = "";
+                        watcher.Created += Watcher_Created;
+                        watcher.Changed += Watcher_Changed;
+                        watcher.Renamed += Watcher_Renamed;
+                        watcher.Deleted += Watcher_Deleted;
+                        watcher.Error += Watcher_Error;
+                        watcher.IncludeSubdirectories = true;
+                        watchers[root] = watcher;
+                        watcher.EnableRaisingEvents = true;
+                        if (unavailable.Remove(root))
+                        {
+                            // 切断中の変更は通知が来ないため、復帰したルートを再照合する。
+                            lock (renameLock) pendingRenameRoots.Add(root);
+                        }
+                    }
+                    catch (System.Exception ex) when (ex is System.IO.IOException || ex is System.UnauthorizedAccessException ||
+                        ex is System.ArgumentException || ex is System.ComponentModel.Win32Exception)
+                    {
+                        watchers.Remove(root);
+                        watcher?.Dispose();
+                        if (unavailable.Add(root)) logger.Warn(ex, "フォルダの監視を保留します - {0}", root);
+                    }
                 }
             }
         }
@@ -159,8 +160,8 @@ namespace InazumaSearch.Core.Crawl
         private void Watcher_Deleted(object sender, System.IO.FileSystemEventArgs e)
         {
             logger.Trace("[FileWatcher] Deleted - {0}", e.FullPath);
-            var targetType = (Directory.Exists(e.FullPath) ? FileSystemEventTargetType.FOLDER : FileSystemEventTargetType.FILE);
-            Enqueue(new FileSystemEvent() { Type = FileSystemEventType.DELETE, Path = e.FullPath, TargetType = targetType });
+            // 削除後のパスから種類を推測せず、同名の文書と配下の文書を一緒に照合する。
+            Enqueue(new FileSystemEvent { Type = FileSystemEventType.DELETE, Path = e.FullPath });
         }
 
         private void Watcher_Renamed(object sender, System.IO.RenamedEventArgs e)
@@ -181,7 +182,9 @@ namespace InazumaSearch.Core.Crawl
             var oldPath = Path.Combine(watcher.Path, e.OldName);
             var newPath = Path.Combine(watcher.Path, e.Name);
             logger.Trace("[FileWatcher] Renamed - {0} -> {1}", oldPath, newPath);
-            var targetType = (Directory.Exists(newPath) ? FileSystemEventTargetType.FOLDER : FileSystemEventTargetType.FILE);
+            // 通常の通知は OS が返した新パスで確認し、長いパスは AlphaFS に渡す。
+            var isDirectory = newPath.Length >= 248 ? Directory.Exists(newPath) : System.IO.Directory.Exists(e.FullPath);
+            var targetType = isDirectory ? FileSystemEventTargetType.FOLDER : FileSystemEventTargetType.FILE;
             Enqueue(new FileSystemEvent() { Type = FileSystemEventType.DELETE, Path = oldPath, TargetType = targetType },
                 new FileSystemEvent() { Type = FileSystemEventType.UPDATE, Path = newPath, TargetType = targetType });
         }
@@ -205,8 +208,16 @@ namespace InazumaSearch.Core.Crawl
             logger.Warn("[FileWatcher] Error!");
             logger.Warn(e.GetException());
 
-            // エラー発生時はFileSystemWatcherを終了（次の自動再起動を待つ）
-            this.Stop();
+            var watcher = (System.IO.FileSystemWatcher)sender;
+            lock (watcherLock)
+            {
+                var root = watcher.Path;
+                System.IO.FileSystemWatcher current;
+                if (!watchers.TryGetValue(root, out current) || current != watcher) return;
+                watchers.Remove(root);
+                unavailable.Add(root);
+                watcher.Dispose();
+            }
         }
     }
 }

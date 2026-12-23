@@ -209,6 +209,12 @@ namespace InazumaSearch.Forms
                     lblInfo.Visible = false;
                     lnkShowEventLog.Visible = true;
                 }
+                if (res.UnavailableDirectories.Count > 0)
+                {
+                    status += $", 確認できなかったフォルダ: {res.UnavailableDirectories.Count}";
+                    lblInfo.Visible = false;
+                    lnkShowEventLog.Visible = true;
+                }
                 if (res.Deleted > 0)
                 {
                     status += $", 削除: {res.Deleted}";

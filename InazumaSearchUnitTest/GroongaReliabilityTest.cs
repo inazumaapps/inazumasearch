@@ -489,8 +489,9 @@ namespace InazumaSearchUnitTest
                     return;
                 }
                 var path = Column.Documents.FILE_PATH;
-                var oldRecord = new RecordSet.Record(new[] { path },
-                    new[] { new RecordSet.Column { Name = path } }, new JToken[] { new JValue("removed") });
+                var oldRecord = new RecordSet.Record(new[] { path, VColumn.ID },
+                    new[] { new RecordSet.Column { Name = path }, new RecordSet.Column { Name = VColumn.ID } },
+                    new JToken[] { new JValue("removed"), new JValue(1L) });
                 var records = new Dictionary<string, RecordSet.Record> { { "f:existing", oldRecord } };
                 new DBPurge(new TestApp(manager), false, records).Execute(null, new Result(), CancellationToken.None);
             }, FailureKind.Corrupt));

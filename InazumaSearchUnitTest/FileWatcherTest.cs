@@ -130,5 +130,27 @@ namespace InazumaSearchUnitTest
                 Assert.IsTrue(watcher.EventQueue[0].Path.Length > 260);
             }
         }
+
+        [TestMethod]
+        public void MissingRootDoesNotDisableOtherWatchers()
+        {
+            var root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString())).FullName;
+            var missing = Path.Combine(root, "offline");
+            var watcher = new TestWatcher(new[] { missing, root });
+            try
+            {
+                watcher.Start();
+                Assert.AreEqual(1, watcher.Count);
+                Directory.CreateDirectory(missing);
+                watcher.Start();
+                Assert.AreEqual(2, watcher.Count);
+                CollectionAssert.AreEqual(new[] { missing }, watcher.TakePendingRenameRoots());
+            }
+            finally
+            {
+                watcher.Stop();
+                Directory.Delete(root, true);
+            }
+        }
     }
 }

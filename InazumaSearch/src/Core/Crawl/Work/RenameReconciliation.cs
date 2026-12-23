@@ -72,8 +72,7 @@ namespace InazumaSearch.Core.Crawl.Work
                 cToken.ThrowIfCancellationRequested();
                 if (attributes == null)
                 {
-                    _app.GM.Delete(Table.Documents, key: pair.Key);
-                    crawlResult.Deleted++;
+                    if (_app.GM.DeleteDocumentIfCurrent(pair.Key, pair.Value.Id)) crawlResult.Deleted++;
                     InsertCoolTime(50);
                 }
                 else if (!attributes.Value.HasFlag(System.IO.FileAttributes.Directory)

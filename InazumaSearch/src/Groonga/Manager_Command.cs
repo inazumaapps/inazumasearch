@@ -9,6 +9,19 @@ namespace InazumaSearch.Groonga
     {
         protected readonly object Locker = new object();
 
+        // 走査中に削除通知や再登録が先行しても、一覧取得時の行だけを一度数える。
+        internal bool DeleteDocumentIfCurrent(string key, long id)
+        {
+            var filter = $"_key == {Util.EscapeForScriptStringValue(key)} && _id == {id}";
+            lock (Locker)
+            {
+                var matches = Select(Core.Table.Documents, outputColumns: new[] { VColumn.ID },
+                    filter: filter, limit: 1).SearchResult;
+                if (matches.NHits == 0) return false;
+                return Delete(Core.Table.Documents, filter: filter);
+            }
+        }
+
         private static IDictionary<string, object> Options(object opts)
         {
             return opts == null ? null : opts.GetType().GetProperties().ToDictionary(p => p.Name, p => p.GetValue(opts));

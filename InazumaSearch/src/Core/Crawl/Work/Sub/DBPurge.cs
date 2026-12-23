@@ -2,7 +2,6 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
-using Alphaleonis.Win32.Filesystem;
 
 namespace InazumaSearch.Core.Crawl.Work
 {
@@ -49,7 +48,6 @@ namespace InazumaSearch.Core.Crawl.Work
         {
             _app.GM.EnsureAvailable();
             Logger.Info("DB内の不要な文書データを一括削除");
-            var lastCoolTimeEnd = DateTime.Now;
 
             // 進捗を報告
             progress?.Report(new ProgressState() { CurrentStep = ProgressState.Step.PurgeProcessBegin });
@@ -60,10 +58,6 @@ namespace InazumaSearch.Core.Crawl.Work
             {
                 targetKeyToPathMap[Util.MakeDocumentFileKey(path)] = path;
             }
-
-            // ユーザー設定で登録されている検索対象フォルダを、キー文字列プレフィックスのリストに変換
-            var targetFolderKeyPrefixes = _app.UserSettings.TargetFolders.Select(folder => Util.MakeDocumentDirKeyPrefix(folder.Path))
-                                                                         .ToList();
 
             // DB内の文書データ1件ごとに処理
             foreach (var key in AlreadyDBRecordMap.Keys.Where(k => k.StartsWith("f:")))
@@ -77,8 +71,7 @@ namespace InazumaSearch.Core.Crawl.Work
                     // 削除直前に、ファイルが存在しないことを再確認 (対象ファイルパスの特定から削除の実行までに時間差があるため)
                     // ただし、ユーザー設定で登録されているどの検索対象フォルダとも一致しないパスの場合は
                     // 「設定から削除された検索対象フォルダ内に含まれているファイル」とみなし、ファイルが存在していても削除
-                    if (!targetFolderKeyPrefixes.Any(keyPrefix => key.StartsWith(keyPrefix))
-                        || !File.Exists(path))
+                    if (ConfirmMissing(path, crawlResult, removeUnconfigured: true))
                     {
                         // 進捗を報告
                         ReportProgressLimitedFrequency(
@@ -88,9 +81,11 @@ namespace InazumaSearch.Core.Crawl.Work
                         );
 
                         // DBから対象の文書データを削除
-                        _app.GM.Delete(Table.Documents, key: key);
-                        crawlResult.Deleted++;
-                        Logger.Trace("Purge - {0}", key);
+                        if (_app.GM.DeleteDocumentIfCurrent(key, rec.Id))
+                        {
+                            crawlResult.Deleted++;
+                            Logger.Trace("Purge - {0}", key);
+                        }
 
                         // 常駐クロールの場合はクールタイムを挟む (処理の経過時間×3, 最低0.05秒)
                         InsertCoolTime(50);

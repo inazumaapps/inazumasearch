@@ -145,6 +145,38 @@ namespace InazumaSearch.Core.Crawl
             return ReadDocumentRecords(filter, cancellationToken);
         }
 
+        // Exists はアクセス拒否や共有切断でも false になる。登録中のルートが読める場合だけ消失を確定する。
+        protected bool ConfirmMissing(string path, Result result, bool removeUnconfigured = false)
+        {
+            var key = Util.MakeDocumentFileKey(path);
+            var root = _app.UserSettings.TargetFolders
+                .Where(f => key.StartsWith(Util.MakeDocumentDirKeyPrefix(f.Path), StringComparison.Ordinal))
+                .OrderByDescending(f => f.Path.Length).FirstOrDefault();
+            if (root == null) return removeUnconfigured;
+            if (removeUnconfigured && result.UnavailableDirectories.Any(dir =>
+                key.StartsWith(Util.MakeDocumentDirKeyPrefix(dir), StringComparison.Ordinal))) return false;
+
+            try
+            {
+                try
+                {
+                    Alphaleonis.Win32.Filesystem.File.GetAttributes(path);
+                    return false;
+                }
+                catch (System.IO.FileNotFoundException) { }
+                catch (System.IO.DirectoryNotFoundException) { }
+                Alphaleonis.Win32.Filesystem.Directory.EnumerateFileSystemEntries(root.Path).Any();
+                return true;
+            }
+            catch (Exception ex) when (ex is System.IO.IOException || ex is UnauthorizedAccessException ||
+                ex is System.ComponentModel.Win32Exception)
+            {
+                Logger.Warn(ex, "削除を保留します - {0}", path);
+                result.UnavailableDirectories.Add(root.Path);
+                return false;
+            }
+        }
+
         protected IDictionary<string, Groonga.RecordSet.Record> ReadDocumentRecords(
             string filter, CancellationToken cancellationToken)
         {

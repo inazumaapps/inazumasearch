@@ -323,5 +323,21 @@ namespace InazumaSearchUnitTest
             Assert.IsTrue(new Crawler.CrawlState(pending.Task, new CancellationTokenSource()).Running);
             pending.SetResult(true);
         }
+
+        [TestMethod]
+        public async Task OverlappingSuppressionEndsOnlyAfterLastCaller()
+        {
+            var crawler = new ControlledCrawler();
+            var a = new TaskCompletionSource<bool>();
+            var b = new TaskCompletionSource<bool>();
+            var first = crawler.DisableAlwaysCrawlAutoRebootAsync(() => a.Task);
+            var second = crawler.DisableAlwaysCrawlAutoRebootAsync(() => b.Task);
+            a.SetResult(true);
+            await first;
+            Assert.IsTrue(crawler.AlwaysCrawlAutoRebootDisabled);
+            b.SetResult(true);
+            await second;
+            Assert.IsFalse(crawler.AlwaysCrawlAutoRebootDisabled);
+        }
     }
 }

@@ -41,6 +41,9 @@ namespace InazumaSearch.Core.Crawl
         /// </summary>
         public int Deleted { get; set; } = 0;
 
+        // 一時切断・アクセス拒否などで確認できなかった範囲は登録を維持する。
+        internal HashSet<string> UnavailableDirectories { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         /// <summary>
         /// 登録対象ファイルの総数（別スレッドでカウントを行い、完了と同時にセットされる）
         /// </summary>

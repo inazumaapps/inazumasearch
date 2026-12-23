@@ -52,11 +52,16 @@ namespace InazumaSearchUnitTest
         {
             internal readonly AutoResetEvent Idle = new AutoResetEvent(false);
             internal int Scans;
+            internal Action AfterSnapshot;
             internal Action<string> AfterUpdate;
 
             protected override void OnReport(ProgressState state)
             {
-                if (state.CurrentStep == ProgressState.Step.RecordUpdateProcessBegin) Scans++;
+                if (state.CurrentStep == ProgressState.Step.RecordUpdateProcessBegin)
+                {
+                    Scans++;
+                    AfterSnapshot?.Invoke();
+                }
                 if (state.CurrentStep == ProgressState.Step.RecordUpdateEnd) AfterUpdate?.Invoke(state.Path);
                 if (state.CurrentStep == ProgressState.Step.Finish) Idle.Set();
             }
@@ -457,6 +462,80 @@ namespace InazumaSearchUnitTest
             Assert.IsTrue(SpinWait.SpinUntil(() => !app.Crawler.AlwaysCrawlIsRunning, TimeSpan.FromSeconds(20)));
             Assert.AreEqual(2, progress.Scans);
             AssertKeys(oldPath, next);
+        }
+
+        private void NotifyDeleted(string relative)
+        {
+            var args = new FileSystemEventArgs(WatcherChangeTypes.Deleted, root, relative);
+            typeof(FileWatcher).GetMethod("Watcher_Deleted", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(((TestCrawler)app.Crawler).Watcher, new object[] { sender, args });
+        }
+
+        [TestMethod]
+        public void DeleteAfterSnapshotDoesNotStopDatabase()
+        {
+            var path = At("registered.txt");
+            File.WriteAllText(path, "apricot");
+            Assert.AreEqual(1, app.Crawler.RunFullCrawlAsync(null).GetAwaiter().GetResult().Updated);
+            ReleaseFileHandles();
+            progress.AfterSnapshot = () =>
+            {
+                File.Delete(path);
+                NotifyDeleted("registered.txt");
+            };
+            app.Crawler.StartAlwaysCrawl();
+            Assert.IsTrue(SpinWait.SpinUntil(() => progress.Idle.WaitOne(0) || db.RecoveryRequired,
+                TimeSpan.FromSeconds(20)));
+            Assert.IsFalse(db.RecoveryRequired);
+            AssertKeys();
+        }
+
+        [TestMethod]
+        public void MissingRootKeepsIndexUntilManualRetry()
+        {
+            var path = At("registered.txt");
+            File.WriteAllText(path, "apricot");
+            app.Crawler.RunFullCrawlAsync(null).GetAwaiter().GetResult();
+            ReleaseFileHandles();
+            var offline = Path.Combine(directory, "offline");
+            Directory.Move(root, offline);
+            var result = app.Crawler.RunFullCrawlAsync(null).GetAwaiter().GetResult();
+            Assert.AreEqual(0, result.Deleted);
+            Assert.IsTrue(result.UnavailableDirectories.Contains(root));
+            AssertHit("apricot", path);
+            Directory.Move(offline, root);
+            File.Delete(path);
+            Assert.AreEqual(1, app.Crawler.RunFullCrawlAsync(null).GetAwaiter().GetResult().Deleted);
+            AssertKeys();
+        }
+
+        [TestMethod]
+        public void ParentDeleteCoversOnlyItsOwnDescendants()
+        {
+            File.WriteAllText(At(@"A\book.txt"), "apple");
+            var keep = At(@"B\keep.txt");
+            File.WriteAllText(keep, "pear");
+            app.Crawler.StartAlwaysCrawl();
+            WaitForIdle(1);
+            Directory.Move(At("A"), Path.Combine(directory, "outside"));
+            NotifyDeleted("A");
+            WaitForIdle(1);
+            AssertKeys(keep);
+        }
+
+        [TestMethod]
+        public void StaleRecordIdCannotDeleteReplacement()
+        {
+            var path = At("replacement.txt");
+            File.WriteAllText(path, "banana");
+            app.Crawler.RunFullCrawlAsync(null).GetAwaiter().GetResult();
+            var id = AssertHit("banana", path);
+            var key = Util.MakeDocumentFileKey(path);
+            Assert.IsFalse(db.DeleteDocumentIfCurrent(key, id + 1));
+            Assert.AreEqual(id, AssertHit("banana", path));
+            Assert.IsTrue(db.DeleteDocumentIfCurrent(key, id));
+            Assert.IsFalse(db.DeleteDocumentIfCurrent(key, id));
+            AssertKeys();
         }
     }
 }
