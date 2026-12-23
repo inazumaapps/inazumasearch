@@ -252,6 +252,29 @@ namespace InazumaSearchUnitTest
         }
 
         [TestMethod]
+        public void DeleteEventsForUnregisteredFileKeepDatabaseAvailable()
+        {
+            var doc = At("doc.txt");
+            File.WriteAllText(doc, "apricot");
+            app.Crawler.StartAlwaysCrawl();
+            WaitForIdle(1);
+            AssertHit("apricot", doc);
+
+            // 未登録のファイルと登録済みのファイルの削除通知を処理
+            File.Delete(doc);
+            var watcher = ((TestCrawler)app.Crawler).Watcher;
+            watcher.Enqueue(new FileSystemEvent { Type = FileSystemEventType.DELETE,
+                TargetType = FileSystemEventTargetType.FILE, Path = At("missing.txt") });
+            watcher.Enqueue(new FileSystemEvent { Type = FileSystemEventType.DELETE,
+                TargetType = FileSystemEventTargetType.FILE, Path = doc });
+            WaitForIdle(1);
+
+            // DB を止めずに登録済みの文書だけを削除したことを確認
+            Assert.IsFalse(db.RecoveryRequired);
+            AssertKeys();
+        }
+
+        [TestMethod]
         public void BurstAndAnotherMoveDuringScanTakeTwoScans()
         {
             var oldPath = At("old.txt");
