@@ -146,14 +146,14 @@ namespace InazumaSearch.Core.Crawl
         }
 
         // Exists はアクセス拒否や共有切断でも false になる。登録中のルートが読める場合だけ消失を確定する。
-        protected bool ConfirmMissing(string path, Result result, bool removeUnconfigured = false)
+        protected bool ShouldRemoveDocument(string path, Result result, IEnumerable<IgnoreSetting> purgeSettings = null)
         {
             var key = Util.MakeDocumentFileKey(path);
             var root = _app.UserSettings.TargetFolders
                 .Where(f => key.StartsWith(Util.MakeDocumentDirKeyPrefix(f.Path), StringComparison.Ordinal))
                 .OrderByDescending(f => f.Path.Length).FirstOrDefault();
-            if (root == null) return removeUnconfigured;
-            if (removeUnconfigured && result.UnavailableDirectories.Any(dir =>
+            if (root == null) return purgeSettings != null;
+            if (purgeSettings != null && result.UnavailableDirectories.Any(dir =>
                 key.StartsWith(Util.MakeDocumentDirKeyPrefix(dir), StringComparison.Ordinal))) return false;
 
             try
@@ -161,7 +161,8 @@ namespace InazumaSearch.Core.Crawl
                 try
                 {
                     Alphaleonis.Win32.Filesystem.File.GetAttributes(path);
-                    return false;
+                    // 過去の競合や削除中断で残った無視対象は、パスを確認できた走査で整理する。
+                    return purgeSettings != null && purgeSettings.Any(setting => setting.IsMatch(path, false));
                 }
                 catch (System.IO.FileNotFoundException) { }
                 catch (System.IO.DirectoryNotFoundException) { }

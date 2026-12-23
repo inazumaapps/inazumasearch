@@ -317,6 +317,7 @@
     <Compile Include="src\Groonga\DynamicColumn.cs" />
     <Compile Include="src\Groonga\Exceptions\GroongaCommandError.cs" />
     <Compile Include="src\Groonga\Manager_Command.cs" />
+    <Compile Include="src\Groonga\Manager_Move.cs" />
     <Compile Include="src\Groonga\Manager_Protocol.cs" />
     <Compile Include="src\Forms\ProgressForm.cs">
       <SubType>Form</SubType>

@@ -39,9 +39,16 @@ namespace InazumaSearch
                 Core.Util.ShowErrorMessage(ex.Guidance);
                 bootSuccess = false;
             }
+            catch (Exception ex) when (ex is System.IO.IOException || ex is UnauthorizedAccessException ||
+                ex is System.IO.InvalidDataException || ex is Newtonsoft.Json.JsonException)
+            {
+                Core.Util.ShowErrorMessage("起動時に設定やデータを読み書きできませんでした。\n" +
+                    "他のアプリによる使用、アクセス権、空き容量を確認してから再起動してください。\n" +
+                    "設定ファイル：" + app.UserSettingPath + "\n" + ex.Message);
+                bootSuccess = false;
+            }
             if (!bootSuccess)
             {
-                app.GM?.CloseOnExit();
                 Environment.Exit(0);
             }
 

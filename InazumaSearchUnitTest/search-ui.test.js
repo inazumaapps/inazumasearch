@@ -3,11 +3,23 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const source = require('node:fs').readFileSync(__dirname + '/../InazumaSearch/html/inazuma.js', 'utf8');
 const calls = [];
-const textValues = {};
+const labels = [];
 const ui = {
-    performance, $: id => new Proxy({}, { get: (_, method) => value => {
-        if (method === 'text') textValues[id] = value;
-    } }),
+    performance, $: id => {
+        const element = new Proxy({}, { get: (target, method) => {
+            if (method in target) return target[method];
+            return (key, value) => {
+                if (method === 'text') {
+                    if (id === '#DRILLDOWN-RESULT-FOLDER-LABEL') labels.length = 0;
+                    target.caption = key;
+                }
+                if (method === 'attr') target[key] = value;
+                if (method === 'append' && id === '#DRILLDOWN-RESULT-FOLDER-LABEL') labels.push(key);
+                return element;
+            };
+        }});
+        return element;
+    },
     api: { getUserSettings: () => '{"DisplayPageSizeForListView":10}' },
     asyncApi: { search: (...args) => new Promise(resolve => calls.push({args, resolve})) }
 };
@@ -48,5 +60,13 @@ const result = JSON.stringify({ orderList: [], pageSize: 10, nHits: 30, formatDr
     ui.executeSearch({keyword: 'four'}, true, null, 'A&B');
     calls[5].resolve(JSON.stringify({ ...JSON.parse(result), folderLabelDrilldownLinks: [{folderLabel: 'A&B'}] }));
     await tick();
-    assert.equal(textValues['#DRILLDOWN-RESULT-FOLDER-LABEL .selected-drilldown'], '[A&B]');
+    assert.equal(labels[0].caption, '[A&B]');
+    assert.equal(labels[1].caption, '解除');
+    const names = ['企画 "春"', 'A&B', '資料<控え>'];
+    ui.executeSearch({keyword: 'five'});
+    calls[6].resolve(JSON.stringify({ ...JSON.parse(result),
+        folderLabelDrilldownLinks: names.map(folderLabel => ({folderLabel, nSubRecs: 2})) }));
+    await tick();
+    assert.deepEqual(labels.map(link => link['data-value']), names);
+    assert.deepEqual(labels.map(link => link.caption), names.map(name => name + '(2)'));
 })();

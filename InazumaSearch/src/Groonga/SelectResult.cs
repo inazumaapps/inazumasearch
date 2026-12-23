@@ -51,6 +51,15 @@ namespace InazumaSearch.Groonga
                 }
             }
 
+            internal string DocumentPath
+            {
+                get
+                {
+                    object value;
+                    return ValueMap.TryGetValue(Core.Column.Documents.FILE_PATH, out value) ? value as string : null;
+                }
+            }
+
             internal bool TryGetDocumentIdentity(out long id, out string key)
             {
                 object value;

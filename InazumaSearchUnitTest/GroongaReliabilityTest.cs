@@ -113,6 +113,8 @@ namespace InazumaSearchUnitTest
         [DataRow("[[0,1,0],[[[1],[[\"_id\",\"UInt32\"]],[1]]]]")]
         [DataRow("[[0,1,0],[[[1],[[\"_id\",\"UInt32\"],[\"_key\",\"ShortText\"]],[null,\"key\"]]]]")]
         [DataRow("[[0,1,0],[[[1],[]]]]")]
+        [DataRow(@"[[0,1,0],[[[1],[[""_id"",""UInt32""],[""_key"",""ShortText""]],[1,""f:missing""]]]]")]
+        [DataRow(@"[[0,1,0],[[[2],[[""_id"",""UInt32""],[""_key"",""ShortText""],[""file_updated_at"",""Time""],[""size"",""UInt32""],[""file_path"",""ShortText""]],[1,""f:ok"",0,1,""OK""],[2,""f:keep"",0,1,""other""]]]]")]
         public void IncompleteManualListCannotSchedulePurge(string response)
         {
             var manager = new Fake(directory, response);
@@ -708,7 +710,7 @@ namespace InazumaSearchUnitTest
             store.Save();
             var backup = File.ReadAllText(path + ".bak");
             Assert.AreEqual(@"C:\docs", UserSetting.Store.Setup(path).TargetFolders.Single().Path);
-            foreach (var invalid in new[] { "", "null", "{\"TargetFolders\":null}", "{\"TargetFolders\":[null]}" })
+            foreach (var invalid in new[] { "", "null", "{\"TargetFolders\":null}", "{\"TargetFolders\":[null]}", "{\"LastBootVersion\":\"bad\"}" })
             {
                 File.WriteAllText(path, invalid);
                 Assert.ThrowsException<InvalidDataException>(() => UserSetting.Store.Setup(path));

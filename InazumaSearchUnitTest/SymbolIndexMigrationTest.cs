@@ -60,6 +60,106 @@ namespace InazumaSearchUnitTest
             if (_directory != null && Directory.Exists(_directory)) Directory.Delete(_directory, true);
         }
 
+        private sealed class FixtureApplication : Application
+        {
+            public override string UserSettingDirPath { get; }
+            public override string ThumbnailDirPath => Path.Combine(UserSettingDirPath, "thumbnail");
+            internal override Manager CreateManager(string directory) => new FixtureManager(directory);
+
+            internal FixtureApplication(string directory)
+            {
+                UserSettingDirPath = directory;
+            }
+        }
+
+        // 起動時に設定を読めても置換できない場合、正常なDBに確認ファイルを残さない。
+        [TestMethod]
+        public void FailedStartupSaveReleasesHealthyDatabase()
+        {
+            _manager.Shutdown();
+            var app = new FixtureApplication(_directory);
+            var store = UserSetting.Store.Setup(app.UserSettingPath);
+            store.PlainData.SymbolIndexMigrationPrompted = true;
+            store.PlainData.LastBootVersion = "1.4.3";
+            store.SaveDocumentDBDirPath(_directory);
+            var backup = app.UserSettingPath + ".bak";
+            File.Move(backup, backup + ".previous");
+            Directory.CreateDirectory(backup);
+            try
+            {
+                try
+                {
+                    app.Boot();
+                    Assert.Fail("バックアップを作成できない場合は起動を中止する必要があります。");
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { }
+                Assert.IsFalse(app.GM.Booting);
+                Assert.IsFalse(File.Exists(Path.Combine(_directory, Manager.ReviewFileName)));
+                Directory.Delete(backup);
+                Assert.IsTrue(app.Boot());
+                Assert.AreEqual(9L, app.GM.Select(Table.Documents, limit: 0).SearchResult.NHits);
+            }
+            finally { app.GM?.CloseOnExit(); }
+        }
+
+        private sealed class InterruptCopy : IProgress<ProgressGuageState>
+        {
+            public void Report(ProgressGuageState state)
+            {
+                if (!state.Indeterminate) throw new IOException("コピー失敗");
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow("collision")]
+        [DataRow("copy")]
+        [DataRow("settings")]
+        [DataRow("success")]
+        public void DatabaseMoveKeepsVerifiedDatabaseAndSettingsTogether(string scenario)
+        {
+            _manager.Shutdown();
+            var app = new FixtureApplication(_directory);
+            var store = UserSetting.Store.Setup(app.UserSettingPath);
+            store.PlainData.SymbolIndexMigrationPrompted = true;
+            store.PlainData.LastBootVersion = "1.4.3";
+            store.SaveDocumentDBDirPath(_directory);
+            var destination = Directory.CreateDirectory(Path.Combine(_directory, "new")).FullName;
+            var unrelated = Path.Combine(destination, "personal.txt");
+            File.WriteAllText(unrelated, "keep");
+            var collision = Path.Combine(destination, Manager.DB_NAME + ".conf");
+            try
+            {
+                Assert.IsTrue(app.Boot());
+                if (scenario == "collision") File.WriteAllText(collision, "keep");
+                if (scenario == "settings")
+                {
+                    File.Delete(app.UserSettingPath + ".bak");
+                    Directory.CreateDirectory(app.UserSettingPath + ".bak");
+                }
+                string error;
+                bool success = scenario == "success";
+                Assert.AreEqual(success, app.ChangeDocumentDBDir(destination, out error,
+                    scenario == "copy" ? new InterruptCopy() : null));
+                Assert.AreEqual(success, error == null);
+                var expected = success ? destination : _directory;
+                Assert.AreEqual(expected, app.GM.DBDirPath);
+                Assert.AreEqual(expected, app.UserSettings.DocumentDBDirPath);
+                Assert.AreEqual(expected, UserSetting.Store.Setup(app.UserSettingPath).DocumentDBDirPath);
+                Assert.AreEqual(9L, app.GM.Select(Table.Documents, limit: 0).SearchResult.NHits);
+                Assert.AreEqual("keep", File.ReadAllText(unrelated));
+                if (scenario == "collision") Assert.AreEqual("keep", File.ReadAllText(collision));
+                Assert.AreEqual(!success, File.Exists(_manager.DBPath));
+                Assert.AreEqual(success, File.Exists(Path.Combine(destination, Manager.DB_NAME)));
+                if (!success) Assert.AreEqual(scenario == "collision" ? 2 : 1, Directory.GetFiles(destination).Length);
+                app.GM.Shutdown();
+                Assert.IsFalse(File.Exists(Path.Combine(destination, Manager.ReviewFileName)));
+                Assert.IsFalse(File.Exists(Path.Combine(_directory, Manager.ReviewFileName)));
+                app.GM.Boot();
+                Assert.AreEqual(9L, app.GM.Select(Table.Documents, limit: 0).SearchResult.NHits);
+            }
+            finally { app.GM?.CloseOnExit(); }
+        }
+
         [TestMethod]
         public void ManagedChildExitKeepsReviewFileAndPreventsNewProcess()
         {

@@ -59,6 +59,7 @@ namespace InazumaSearch.Core.Crawl.Work
                 targetKeyToPathMap[Util.MakeDocumentFileKey(path)] = path;
             }
 
+            var ignoreSettings = _app.GetIgnoreSettings();
             // DB内の文書データ1件ごとに処理
             foreach (var key in AlreadyDBRecordMap.Keys.Where(k => k.StartsWith("f:")))
             {
@@ -71,7 +72,7 @@ namespace InazumaSearch.Core.Crawl.Work
                     // 削除直前に、ファイルが存在しないことを再確認 (対象ファイルパスの特定から削除の実行までに時間差があるため)
                     // ただし、ユーザー設定で登録されているどの検索対象フォルダとも一致しないパスの場合は
                     // 「設定から削除された検索対象フォルダ内に含まれているファイル」とみなし、ファイルが存在していても削除
-                    if (ConfirmMissing(path, crawlResult, removeUnconfigured: true))
+                    if (ShouldRemoveDocument(path, crawlResult, ignoreSettings))
                     {
                         // 進捗を報告
                         ReportProgressLimitedFrequency(

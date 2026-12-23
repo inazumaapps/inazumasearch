@@ -94,9 +94,10 @@ namespace InazumaSearchUnitTest
 
         private static RecordSet.Record Record(long id)
         {
-            return new RecordSet.Record(new[] { "_id", "_key" }, new[] {
-                new RecordSet.Column { Name = "_id" }, new RecordSet.Column { Name = "_key" }
-            }, new JToken[] { new JValue(id), new JValue("f:" + id) });
+            return new RecordSet.Record(new[] { "_id", "_key", "file_path" }, new[] {
+                new RecordSet.Column { Name = "_id" }, new RecordSet.Column { Name = "_key" },
+                new RecordSet.Column { Name = "file_path" }
+            }, new JToken[] { new JValue(id), new JValue("f:" + id), new JValue(id.ToString()) });
         }
 
         [DataTestMethod]
@@ -244,6 +245,7 @@ namespace InazumaSearchUnitTest
                     Assert.IsTrue(crawler.Entered.Wait(5000));
                     Assert.AreEqual(1, crawler.Started);
                     Assert.IsTrue(crawler.ManualCrawlIsRunning);
+                    Assert.IsFalse(crawler.TryRunDatabaseUpdate(() => Assert.Fail()));
                     Assert.ThrowsException<InvalidOperationException>(() => crawler.StartAlwaysCrawl());
                 }
                 finally { crawler.Release.Set(); }
@@ -305,6 +307,34 @@ namespace InazumaSearchUnitTest
                 crawler.Release.Set();
                 await stopping;
                 Assert.IsTrue((await crawler.RunFullCrawlAsync(null)).Finished);
+            }
+            finally { crawler.Release.Set(); await crawler.StopAlwaysCrawlIfRunningAsync(); }
+        }
+
+        [TestMethod]
+        public async Task DatabaseUpdateWaitsForWatcherAndExcludesOtherWorkers()
+        {
+            var crawler = new ControlledCrawler();
+            crawler.StartAlwaysCrawl();
+            try
+            {
+                Assert.IsTrue(crawler.Entered.Wait(5000));
+                var update = Task.Run(() => crawler.TryRunDatabaseUpdate(() =>
+                {
+                    Assert.IsFalse(crawler.AlwaysCrawlIsRunning);
+                    Assert.IsFalse(crawler.CanStartCrawl);
+                    Assert.IsTrue(crawler.AlwaysCrawlAutoRebootDisabled);
+                    Assert.IsFalse(crawler.TryRunDatabaseUpdate(() => Assert.Fail()));
+                    crawler.StartAlwaysCrawl();
+                    Assert.IsFalse(crawler.AlwaysCrawlIsRunning);
+                    Assert.ThrowsException<InvalidOperationException>(() => crawler.RunFullCrawlAsync(null).GetAwaiter().GetResult());
+                }));
+                Assert.IsTrue(crawler.CancellationObserved.Wait(5000));
+                Assert.IsFalse(update.IsCompleted);
+                crawler.Release.Set();
+                Assert.IsTrue(await update);
+                Assert.ThrowsException<IOException>(() => crawler.TryRunDatabaseUpdate(() => { throw new IOException(); }));
+                Assert.IsTrue(crawler.CanStartCrawl);
             }
             finally { crawler.Release.Set(); await crawler.StopAlwaysCrawlIfRunningAsync(); }
         }

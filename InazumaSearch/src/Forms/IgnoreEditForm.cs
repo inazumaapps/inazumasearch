@@ -81,11 +81,24 @@ namespace InazumaSearch.Forms
         /// </summary>
         private void BtnSave_Click(object sender, EventArgs e)
         {
-            var inputLines = TxtSetting.Text.Replace("\r", "").Split('\n').Where(line => !string.IsNullOrWhiteSpace(line));
-            UserSetting.TargetFolder setting;
+            var inputLines = TxtSetting.Text.Replace("\r", "").Split('\n').Where(line => !string.IsNullOrWhiteSpace(line)).ToArray();
+            UserSetting.TargetFolder setting = null;
             try
             {
-                setting = _app.UserSettings.ChangeIgnoreSettings(baseDirPath, revision, inputLines, editMode == EditMode.APPEND);
+                if (!_app.InvokeWithProgressFormWithoutAlwaysCrawl(this, "無視設定を反映しています...", () =>
+                {
+                    _app.GM.EnsureAvailable();
+                    setting = _app.UserSettings.ChangeIgnoreSettings(baseDirPath, revision, inputLines, editMode == EditMode.APPEND);
+                    if (setting != null)
+                        _app.DeleteIgnoredDocumentRecords(IgnoreSetting.Load(baseDirPath, setting.IgnoreSettingLines));
+                })) return;
+            }
+            catch (Groonga.Exceptions.GroongaFailure ex)
+            {
+                Util.ShowErrorMessage(this, (setting == null ? "無視設定を変更できませんでした。" :
+                    "無視設定は保存しましたが、文書の登録解除を確認できませんでした。") + ex.Guidance);
+                if (setting != null) DialogResult = DialogResult.OK;
+                return;
             }
             catch (Exception ex) when (ex is System.IO.IOException || ex is UnauthorizedAccessException)
             {
@@ -100,16 +113,6 @@ namespace InazumaSearch.Forms
                 Close();
                 return;
             }
-
-            // DB内から無視パターンに一致するレコードを削除
-            var ignoreSetting = IgnoreSetting.Load(baseDirPath, setting.IgnoreSettingLines);
-            var t = Task.Run(() =>
-            {
-                _app.DeleteIgnoredDocumentRecords(ignoreSetting);
-            });
-
-            var pf = new ProgressForm(t, "無視対象となる文書データを削除中...");
-            pf.ShowDialog(this);
 
             DialogResult = DialogResult.OK;
             Close();

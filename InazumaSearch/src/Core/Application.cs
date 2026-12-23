@@ -260,8 +260,27 @@ namespace InazumaSearch.Core
                 return false;
             }
 
-            // Groongaの起動 (Groongaが存在しなければ終了)
-            GM = new Groonga.Manager(DBDirPath, LogDirPath, DebugMode);
+            // MainComponent が終了処理を登録する前の失敗も、正常に閉じられるDBはここで閉じる。
+            var started = false;
+            try
+            {
+                GM = CreateManager(DBDirPath);
+                started = BootDatabase();
+                return started;
+            }
+            finally
+            {
+                if (!started) GM?.CloseOnExit();
+            }
+        }
+
+        internal virtual Groonga.Manager CreateManager(string directory)
+        {
+            return new Groonga.Manager(directory, LogDirPath, DebugMode);
+        }
+
+        private bool BootDatabase()
+        {
             if (!File.Exists(GM.GroongaExePath))
             {
                 Util.ShowErrorMessage("groonga.exeが見つかりませんでした。");
@@ -443,7 +462,8 @@ namespace InazumaSearch.Core
         }
 
         /// <summary>例外をUIスレッドへ戻し、中断不可の既存進捗ダイアログでDB処理を実行する</summary>
-        private void RunDatabaseUpdate(IWin32Window owner, string message, Action action)
+        private void RunDatabaseUpdate(IWin32Window owner, string message, Action action,
+            Progress<ProgressGuageState> progress = null)
         {
             Exception error = null;
             var task = Task.Run(() =>
@@ -453,6 +473,16 @@ namespace InazumaSearch.Core
             });
             using (var form = new ProgressForm(task, message) { PreventCloseWhileRunning = true, ControlBox = false })
             {
+                if (progress != null)
+                {
+                    progress.ProgressChanged += (sender, state) =>
+                    {
+                        if (form.IsDisposed) return;
+                        form.ProgressBar.Maximum = state.Maximum;
+                        form.ProgressBar.Value = state.Value;
+                        form.ProgressBar.Style = state.Indeterminate ? ProgressBarStyle.Marquee : ProgressBarStyle.Continuous;
+                    };
+                }
                 form.ShowDialog(owner);
             }
             task.GetAwaiter().GetResult();
@@ -779,20 +809,20 @@ namespace InazumaSearch.Core
         /// 現在実行中の常駐クロール処理がある場合、その常駐クロールを停止したうえで指定処理を実行し、完了後に必要に応じて常駐クロールを再開する
         /// （DB全体に影響を与える更新操作などの実行時に使用）
         /// </summary>
-        public virtual void InvokeWithProgressFormWithoutAlwaysCrawl(IWin32Window ownerForm, string caption, Action mainProc)
+        public virtual bool InvokeWithProgressFormWithoutAlwaysCrawl(IWin32Window ownerForm, string caption,
+            Action mainProc, Progress<ProgressGuageState> progress = null)
         {
-            // 停止待ちから再開まで、監視タイマーによる自動再起動を抑止する
-            Crawler.DisableAlwaysCrawlAutoReboot(() =>
+            bool completed = false;
+            try
             {
-                // 閉じる操作で停止待ちを打ち切らず、処理が完了してからUIスレッドに戻る
-                RunDatabaseUpdate(ownerForm, caption, () =>
-                {
-                    Crawler.StopAlwaysCrawlIfRunningAsync().GetAwaiter().GetResult();
-                    mainProc?.Invoke();
-                });
-
-                Crawler.ResumeAlwaysCrawlIfEnabled();
-            });
+                RunDatabaseUpdate(ownerForm, caption, () => completed = Crawler.TryRunDatabaseUpdate(mainProc), progress);
+                if (!completed) Util.ShowErrorMessage(ownerForm, "クロールやDBの更新が完了してから再試行してください。");
+                return completed;
+            }
+            finally
+            {
+                if (!Crawler.AlwaysCrawlAutoRebootDisabled) Crawler.ResumeAlwaysCrawlIfEnabled();
+            }
         }
 
         /// <summary>
@@ -889,11 +919,13 @@ namespace InazumaSearch.Core
             );
 
             // 無視対象の文書データをリストに格納して返す
-            var ignoredPaths = new List<string>();
+            if (selectRes.SearchResult.Records.Count != selectRes.SearchResult.NHits) GM.RejectDocumentList();
             foreach (var rec in selectRes.SearchResult.Records)
             {
-                var key = (string)rec.Key;
-                var path = (string)rec[Column.Documents.FILE_PATH];
+                var key = rec.Key as string;
+                var path = rec.DocumentPath;
+                if (path == string.Empty) continue;
+                if (string.IsNullOrWhiteSpace(path) || key != Util.MakeDocumentFileKey(path)) GM.RejectDocumentList();
 
                 if (ignoreSetting.IsMatch(path, isDirectory: false))
                 {
@@ -950,124 +982,32 @@ namespace InazumaSearch.Core
         /// </remarks>
         public virtual bool ChangeDocumentDBDir(string newDirPath, out string errorMessage, IProgress<ProgressGuageState> progress = null)
         {
-            // 出力変数初期化
             errorMessage = null;
-
-
-            // 進捗を表すオブジェクトを作成
-            var progressState = new ProgressGuageState() { Indeterminate = true };
-            if (progress != null) progress.Report(progressState);
-
-            if (GM.RecoveryRequired || File.Exists(Path.Combine(newDirPath, Groonga.Manager.ReviewFileName)) ||
-                File.Exists(Path.Combine(newDirPath, Groonga.Manager.DB_NAME)))
-            {
-                errorMessage = "確認が必要なDBまたは既存のDBがあるため移動できません。DBの状態と移動先を確認してください。";
-                return false;
-            }
-
-            // 書き込み可能なフォルダかどうかをチェック (テキストファイルを書き込む)
+            var destination = CreateManager(newDirPath);
             try
             {
-                var testFilePath = Path.Combine(newDirPath, Guid.NewGuid().ToString("N") + ".tmp");
-                File.WriteAllText(testFilePath, "test");
-
-                // 書き込みに成功した場合は、書き込んだファイルを削除
-                File.Delete(testFilePath);
+                GM.MoveDatabaseTo(destination, () =>
+                {
+                    UserSettings.SaveDocumentDBDirPath(newDirPath);
+                    GM = destination;
+                }, progress);
+                return true;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is System.IO.IOException || ex is UnauthorizedAccessException ||
+                ex is System.IO.InvalidDataException || ex is Groonga.Exceptions.GroongaFailure ||
+                ex is Newtonsoft.Json.JsonException)
             {
-                Logger.Error(ex);
-                errorMessage = "移動先へのファイルの書き込みに失敗しました。";
+                Logger.Error(ex, "文書データベースの保存先の変更でエラーが発生しました。");
+                if (GM == destination)
+                {
+                    errorMessage = "保存先を変更しましたが、元のフォルダの整理が完了しませんでした。元のDBは開かないでください。";
+                    return true;
+                }
+                errorMessage = "保存先を変更できませんでした。移動先の既存ファイル、空き容量、設定の書き込み権限を確認してください。";
+                if (!GM.Booting || GM.RecoveryRequired)
+                    errorMessage += "\n元のDBを再開できません。DBと設定を退避し、状態を確認してください。";
                 return false;
             }
-
-            // Groongaを停止
-            GM.Shutdown();
-
-            // 移動対象のファイルリストを取得
-            var fromFiles = GM.GetDBFiles();
-
-            // 元フォルダ内の各ファイルについて、ファイルサイズ合計値を取得
-            var fromFileSizeMap = fromFiles.ToDictionary(p => p, p => File.GetSize(p));
-            var fromFileTotalSize = fromFileSizeMap.Values.Sum();
-
-            // 進捗状態を設定
-            progressState.Value = 0;
-            progressState.Maximum = 1000;
-            progressState.Indeterminate = false;
-            if (progress != null) progress.Report(progressState);
-
-            var copyWeight = 800;
-            var deleteWeight = progressState.Maximum - copyWeight;
-
-            // コピー処理
-            var copiedSize = (long)0;
-            var copiedDestPaths = new List<string>();
-            try
-            {
-                // 移動先に別のDBファイルがあれば上書きせず中断する
-                foreach (var fromPath in fromFiles)
-                {
-                    var toPath = Path.Combine(newDirPath, Path.GetFileName(fromPath));
-                    File.Copy(fromPath, toPath, overwrite: false);
-
-                    // コピーを実施したパスを記録
-                    copiedDestPaths.Add(toPath);
-
-                    // コピー済ファイルサイズを加算
-                    copiedSize += fromFileSizeMap[fromPath];
-
-                    // 進捗状態を設定
-                    progressState.Value = (int)Math.Round(((decimal)copiedSize / (decimal)fromFileTotalSize) * copyWeight);
-                    if (progress != null) progress.Report(progressState);
-                }
-            }
-            catch (Exception ex)
-            {
-                Logger.Error(ex);
-
-                // 途中で例外が発生した場合は、（可能であれば）コピー先のファイルを削除してから中断
-                foreach (var destPath in copiedDestPaths)
-                {
-                    try
-                    {
-                        File.Delete(destPath);
-                    }
-                    catch (Exception ex2)
-                    {
-                        Logger.Error(ex2);
-                    }
-                }
-
-                errorMessage = "移動先へのファイルの書き込みに失敗しました。";
-                return false;
-            }
-
-            // コピーが終了したなら、元フォルダのファイルを削除
-            var deletedSize = (long)0;
-            foreach (var fromPath in fromFiles)
-            {
-                // 削除
-                File.Delete(fromPath);
-
-                // 削除済ファイルサイズを加算
-                deletedSize += fromFileSizeMap[fromPath];
-
-                // 進捗状態を設定
-                progressState.Value = copyWeight + (int)Math.Round(((decimal)deletedSize / (decimal)fromFileTotalSize) * deleteWeight);
-                if (progress != null) progress.Report(progressState);
-            }
-
-            // 新しい文書DBフォルダパスを記録
-            this.UserSettings.SaveDocumentDBDirPath(newDirPath);
-
-            // Groonga ManagerのDBパスを置き換える
-            GM.DBDirPath = newDirPath;
-
-            // Groongaを起動
-            GM.Boot();
-
-            return true;
         }
 
         /// <summary>

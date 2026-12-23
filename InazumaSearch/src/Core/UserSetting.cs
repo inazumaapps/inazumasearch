@@ -106,7 +106,9 @@ namespace InazumaSearch.Core
             private static PlainData ReadSettings(string path)
             {
                 var data = JsonConvert.DeserializeObject<PlainData>(File.ReadAllText(path));
-                if (data == null || data.TargetFolders == null || data.TargetFolders.Any(f =>
+                SemVersion version;
+                if (data == null || (data.LastBootVersion != null && !SemVersion.TryParse(data.LastBootVersion, out version)) ||
+                    data.TargetFolders == null || data.TargetFolders.Any(f =>
                         f == null || string.IsNullOrWhiteSpace(f.Path) || f.IgnoreSettingLines == null) ||
                     (data.SettingVersion > 2 && (data.TextExtensions == null || data.TextExtensions.Any(e => e == null))))
                     throw new InvalidDataException("設定ファイルの内容が不正です。");
@@ -332,8 +334,17 @@ namespace InazumaSearch.Core
             /// </summary>
             public void SaveDocumentDBDirPath(string value)
             {
-                PlainData.DocumentDBDirPath = value;
-                Save();
+                lock (saveLock)
+                {
+                    var previous = PlainData.DocumentDBDirPath;
+                    PlainData.DocumentDBDirPath = value;
+                    try { Save(); }
+                    catch
+                    {
+                        PlainData.DocumentDBDirPath = previous;
+                        throw;
+                    }
+                }
             }
 
             /// <summary>

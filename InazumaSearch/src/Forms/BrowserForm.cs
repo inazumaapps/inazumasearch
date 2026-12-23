@@ -284,13 +284,8 @@ namespace InazumaSearch.Forms
                     var baseDirPath = folder.Path;
                     var relPath = path.Substring(baseDirPath.TrimEnd('\\').Length + 1);
                     var defaultPattern = (relPath.Contains(@"\") ? relPath : $@"\{relPath}");
-                    var dialog = new IgnoreEditForm(IgnoreEditForm.EditMode.APPEND, baseDirPath, defaultPattern, App, folder.Revision);
-                    var res = dialog.ShowDialog(form);
-                    if (res == DialogResult.OK)
-                    {
-                        // 無視設定を更新した場合、常駐クロール実行中であれば再起動
-                        App.RestartAlwaysCrawlIfRunning(OwnerForm);
-                    }
+                    using (var dialog = new IgnoreEditForm(IgnoreEditForm.EditMode.APPEND, baseDirPath, defaultPattern, App, folder.Revision))
+                        dialog.ShowDialog(form);
                 });
 
             }
@@ -301,13 +296,8 @@ namespace InazumaSearch.Forms
                 OwnerForm.InvokeOnUIThread((form) =>
                 {
                     // 無視設定ダイアログを開く
-                    var dialog = new IgnoreEditForm(IgnoreEditForm.EditMode.UPDATE, dirPath, "", App, revision);
-                    var res = dialog.ShowDialog(form);
-                    if (res == DialogResult.OK)
-                    {
-                        // 無視設定を更新した場合、常駐クロール実行中であれば再起動
-                        App.RestartAlwaysCrawlIfRunning(OwnerForm);
-                    }
+                    using (var dialog = new IgnoreEditForm(IgnoreEditForm.EditMode.UPDATE, dirPath, "", App, revision))
+                        dialog.ShowDialog(form);
                 });
             }
 

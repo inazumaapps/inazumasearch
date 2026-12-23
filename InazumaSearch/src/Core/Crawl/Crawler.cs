@@ -55,7 +55,28 @@ namespace InazumaSearch.Core.Crawl
             return Interlocked.Exchange(ref backgroundFailurePending, 0) != 0;
         }
 
-        public bool CanStartCrawl { get { return App == null || (App.GM.Booting && !App.GM.RecoveryRequired); } }
+        private volatile bool databaseUpdateRunning;
+        public bool CanStartCrawl => !databaseUpdateRunning && (App == null || (App.GM.Booting && !App.GM.RecoveryRequired));
+
+        // UIからの再入と監視タイマーを含め、停止待ちから更新完了まで新たな走査を受け付けない。
+        internal bool TryRunDatabaseUpdate(Action update)
+        {
+            lock (crawlStateLock)
+            {
+                if (ManualCrawlIsRunning || AlwaysCrawlAutoRebootDisabled) return false;
+                databaseUpdateRunning = true;
+            }
+            try
+            {
+                StopAlwaysCrawlIfRunningAsync().GetAwaiter().GetResult();
+                update?.Invoke();
+                return true;
+            }
+            finally
+            {
+                lock (crawlStateLock) databaseUpdateRunning = false;
+            }
+        }
 
         /// <summary>
         /// 常駐クロール時の進捗報告用オブジェクト
@@ -75,7 +96,7 @@ namespace InazumaSearch.Core.Crawl
         /// <summary>
         /// 常駐クロールプロセスの自動再起動停止フラグ
         /// </summary>
-        public virtual bool AlwaysCrawlAutoRebootDisabled => Volatile.Read(ref autoRebootSuppressions) > 0;
+        public virtual bool AlwaysCrawlAutoRebootDisabled => databaseUpdateRunning || Volatile.Read(ref autoRebootSuppressions) > 0;
         private int autoRebootSuppressions;
 
         /// <summary>
@@ -111,6 +132,7 @@ namespace InazumaSearch.Core.Crawl
             var res = new Result() { Finished = false };
             lock (crawlStateLock)
             {
+                if (databaseUpdateRunning) throw new InvalidOperationException("データベースの更新中です。");
                 if (ManualCrawlIsRunning) throw new InvalidOperationException("すでに手動クロール処理が実行中です。");
                 if (AlwaysCrawlIsRunning) throw new InvalidOperationException("手動クロールと常駐クロールを同時に実行しようとしました。");
                 cancellationToken.ThrowIfCancellationRequested();

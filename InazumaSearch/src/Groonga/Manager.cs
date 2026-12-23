@@ -72,7 +72,9 @@ namespace InazumaSearch.Groonga
         /// <summary>
         /// Managerの起動 (Groongaの子プロセスを立ち上げる)
         /// </summary>
-        public void Boot()
+        public void Boot() => Boot(false);
+
+        private void Boot(bool useMoveGuard)
         {
             lock (Locker)
             {
@@ -82,7 +84,12 @@ namespace InazumaSearch.Groonga
                 {
                     // 障害発生後のディスク書き込みに頼らない。異常終了・競合時も再オープンしない。
                     System.IO.Directory.CreateDirectory(DBDirPath);
-                    AcquireGuard();
+                    if (useMoveGuard)
+                    {
+                        if (guardPath == null || !System.IO.File.Exists(DBPath))
+                            throw new System.IO.IOException("移動中のデータベースを確認できません。");
+                    }
+                    else AcquireGuard();
                     version = "unknown";
                     stderrLines = 0;
                     StartProcess();
@@ -219,7 +226,9 @@ namespace InazumaSearch.Groonga
             return success;
         }
 
-        public void Shutdown()
+        public void Shutdown() => Shutdown(false);
+
+        private void Shutdown(bool keepGuard)
         {
             if (!Monitor.TryEnter(Locker, 15000)) throw new GroongaFailure(FailureKind.Timeout);
             try
@@ -250,11 +259,7 @@ namespace InazumaSearch.Groonga
                 try
                 {
                     if (!FinishProcess()) error = error ?? new GroongaFailure(FailureKind.Exit);
-                    if (error == null && !RecoveryRequired && guardPath != null)
-                    {
-                        System.IO.File.Delete(guardPath);
-                        guardPath = null;
-                    }
+                    if (error == null && !RecoveryRequired && !keepGuard) ReleaseGuard();
                 }
                 catch (Exception ex) when (IsProcessError(ex))
                 {

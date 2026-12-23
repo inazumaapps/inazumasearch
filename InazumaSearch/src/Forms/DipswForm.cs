@@ -2,7 +2,6 @@
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
-using System.Threading.Tasks;
 using System.Windows.Forms;
 using Alphaleonis.Win32.Filesystem;
 using InazumaSearch.Core;
@@ -63,7 +62,7 @@ namespace InazumaSearch.Forms
             if (Util.Confirm(this, "ユーザー設定を含む全てのデータを初期化します。\nこの操作は取り消せません。\n\nよろしいですか？", defaultNo: true))
             {
                 // 常駐クロール実行中の場合、中断した上で実行する
-                Application.InvokeWithProgressFormWithoutAlwaysCrawl(this, "全てのデータを初期化しています...", () =>
+                if (!Application.InvokeWithProgressFormWithoutAlwaysCrawl(this, "全てのデータを初期化しています...", () =>
                 {
                     // Groongaを停止し、データをクリア
                     Application.GM.Shutdown();
@@ -74,8 +73,7 @@ namespace InazumaSearch.Forms
                     var newSetting = new UserSetting.Store(Application.UserSettings.SettingFilePath);
                     newSetting.Save();
                     Application.UserSettings.Load();
-
-                });
+                })) return;
 
                 // アプリケーションを再起動
                 Core.Application.Restart();
@@ -260,30 +258,14 @@ namespace InazumaSearch.Forms
                 return;
             }
 
-            // 進捗報告用オブジェクトの作成
             var progress = new Progress<ProgressGuageState>();
+            string message = null;
+            if (!Application.InvokeWithProgressFormWithoutAlwaysCrawl(this, "文書データベースの保存先を変更しています...",
+                () => Application.ChangeDocumentDBDir(newDirPath, out message, progress), progress)) return;
 
-            // フォルダ変更処理
-            var t = Task.Run(() =>
-            {
-                string errorMessage;
-                if (!Application.ChangeDocumentDBDir(newDirPath, out errorMessage, progress))
-                {
-                    Util.ShowErrorMessage(this, errorMessage);
-                }
-            });
-            var f = new ProgressForm(t, "文書データベースの保存先を変更しています...");
-            progress.ProgressChanged += (sender, state) =>
-            {
-                f.ProgressBar.Value = state.Value;
-                f.ProgressBar.Maximum = state.Maximum;
-                f.ProgressBar.Style = (state.Indeterminate ? ProgressBarStyle.Marquee : ProgressBarStyle.Continuous);
-            };
-
-            f.ShowDialog();
-
-            // 表示されているパスを置き換え
-            TxtDocumentDBDirPath.Text = newDirPath;
+            if (message != null) Util.ShowErrorMessage(this, message);
+            // 失敗時は変更前の保存先を表示する。
+            TxtDocumentDBDirPath.Text = Application.GM.DBDirPath;
 
             // 文書データベース保存先関連のボタン押下可否を更新
             DocumentDBDirOperationDisplayState();

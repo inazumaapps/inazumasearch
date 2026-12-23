@@ -62,7 +62,7 @@ namespace InazumaSearch.Core.Crawl.Work
         )
         {
             // 削除直前に、フォルダが存在しないことを再確認 (対象パスの特定から削除の実行までに時間差があるため)
-            if (ConfirmMissing(DirPath, crawlResult))
+            if (ShouldRemoveDocument(DirPath, crawlResult))
             {
                 Logger.Info("フォルダ内の文書ファイルデータ全削除 - {0}", DirPath);
 

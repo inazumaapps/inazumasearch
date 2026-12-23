@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Threading;
 using InazumaSearch.Core;
 using InazumaSearch.Core.Crawl;
+using InazumaSearch.Core.Crawl.Work;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using FixtureManager = InazumaSearchUnitTest.SymbolIndexMigrationTest.FixtureManager;
 
@@ -521,6 +522,49 @@ namespace InazumaSearchUnitTest
             NotifyDeleted("A");
             WaitForIdle(1);
             AssertKeys(keep);
+        }
+
+        [TestMethod]
+        public void LabelStartingWithFilePrefixIsNotPurgedAsADocument()
+        {
+            app.UserSettings.TargetFolders.Single().Label = "f:資料";
+            File.WriteAllText(At("keep.txt"), "keep");
+            app.Crawler.RunFullCrawlAsync(null).GetAwaiter().GetResult();
+            var result = app.Crawler.RunFullCrawlAsync(null).GetAwaiter().GetResult();
+            Assert.IsTrue(result.Finished);
+            Assert.AreEqual(0, result.Deleted);
+            Assert.IsFalse(db.RecoveryRequired);
+            var labels = db.Select(Table.Documents, outputColumns: new[] { "folder_labels" },
+                filter: "file_path != ''").SearchResult.Records.Single()["folder_labels"];
+            CollectionAssert.Contains((object[])labels, "f:資料");
+        }
+
+        [TestMethod]
+        public void IgnoredFileCannotReturnFromQueuedWorkOrSurviveFullCrawl()
+        {
+            var file = At("private.txt");
+            var stale = At("stale.txt");
+            File.WriteAllText(file, "queue");
+            File.WriteAllText(stale, "stale");
+            var pending = new Stack<IWork>();
+            var result = new Result();
+            new BackgroundFileCrawl(app, file, app.GetIgnoreSettings()).Execute(pending, result, CancellationToken.None);
+            Assert.AreEqual(1, pending.Count);
+            var folder = app.UserSettings.TargetFolders.Single();
+            var updated = app.UserSettings.ChangeIgnoreSettings(root, folder.Revision,
+                new[] { "private.txt", "stale.txt" }, false);
+            app.DeleteIgnoredDocumentRecords(IgnoreSetting.Load(root, updated.IgnoreSettingLines));
+            pending.Pop().Execute(pending, result, CancellationToken.None);
+            AssertKeys();
+
+            // 以前の版で無視対象が残った場合も、再走査で取り除く。
+            db.Load(new[] { new Dictionary<string, object> {
+                { "_key", Util.MakeDocumentFileKey(stale) }, { "file_path", stale }
+            } }, Table.Documents);
+            AssertKeys(stale);
+            app.Crawler.RunFullCrawlAsync(null).GetAwaiter().GetResult();
+            AssertKeys();
+            Assert.IsTrue(File.Exists(stale));
         }
 
         [TestMethod]

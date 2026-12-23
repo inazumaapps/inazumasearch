@@ -33,6 +33,24 @@ namespace InazumaSearch.Core.Crawl
                         manager?.RejectDocumentList();
                         throw new InvalidOperationException("登録済み文書の一覧に不整合があります。");
                     }
+                    // 削除先はキーで、フォルダの登録・切断判定は保存パスで決まる。
+                    // 全ページを検証し終えるまで、食い違う一覧をクロールに渡さない。
+                    if (key.StartsWith("f:", StringComparison.Ordinal))
+                    {
+                        var path = record.DocumentPath;
+                        // Documents はラベル用の語彙表も兼ねる。「f:資料」のような
+                        // パスが空の語彙は文書更新・削除の対象にしない。列の欠落は異常。
+                        if (path == string.Empty)
+                        {
+                            lastId = id;
+                            continue;
+                        }
+                        if (string.IsNullOrWhiteSpace(path) || key != Util.MakeDocumentFileKey(path))
+                        {
+                            manager?.RejectDocumentList();
+                            throw new InvalidOperationException("登録済み文書のキーとパスが一致しません。");
+                        }
+                    }
                     records.Add(key, record);
                     lastId = id;
                 }

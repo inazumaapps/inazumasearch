@@ -93,6 +93,7 @@ namespace InazumaSearch.Core.Crawl.Work
         /// 登録対象のファイルパス
         /// </summary>
         public virtual string FilePath { get; protected set; }
+        private readonly List<UserSetting.TargetFolder> foldersAtScheduling;
 
         /// <summary>
         /// DBに登録されている文書レコード一覧
@@ -110,6 +111,7 @@ namespace InazumaSearch.Core.Crawl.Work
         ) : base(app, isBackgroundCrawl)
         {
             FilePath = filePath;
+            foldersAtScheduling = app.UserSettings.TargetFolders;
             AlreadyDBRecordMap = alreadyDBRecordMap;
         }
 
@@ -330,6 +332,11 @@ namespace InazumaSearch.Core.Crawl.Work
             }
 
             Thread.Sleep(0); // 他のスレッドに処理を渡す
+
+            // 設定保存でリストが差し替わった場合、変更前に積まれた処理から無視対象を戻さない。
+            if (!ReferenceEquals(foldersAtScheduling, _app.UserSettings.TargetFolders) &&
+                _app.GetIgnoreSettings().Any(setting => setting.IsMatch(FilePath, false)))
+                return UpdateResult.SKIPPED;
 
             // 付与するべきフォルダラベル一覧を取得
             var folderLabels = _app.UserSettings.FindTargetFoldersFromDocumentKey(key).Select((f) => f.Label)
