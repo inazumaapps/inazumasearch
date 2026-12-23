@@ -72,6 +72,50 @@ namespace InazumaSearchUnitTest
             }
         }
 
+        /// <summary>旧版の確認ファイルが残り、開くこともできない状態でも、検索と再起動を妨げない。</summary>
+        [TestMethod]
+        public void StartupIgnoresLockedLegacyReviewFile()
+        {
+            _manager.Shutdown();
+            var app = new FixtureApplication(_directory);
+            var store = UserSetting.Store.Setup(app.UserSettingPath);
+            store.PlainData.SymbolIndexMigrationPrompted = true;
+            store.PlainData.LastBootVersion = "1.4.4";
+            store.SaveDocumentDBDirPath(_directory);
+            var marker = Path.Combine(_directory, ".inazuma-review");
+            File.WriteAllBytes(marker, new byte[] { 1 });
+            using (File.Open(marker, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                try
+                {
+                    Assert.IsTrue(app.Boot());
+                    Assert.AreEqual(9L, app.GM.Select(Table.Documents, limit: 0).SearchResult.NHits);
+                    app.GM.Shutdown();
+                    Assert.IsTrue(app.Boot());
+                    Assert.AreEqual(9L, app.GM.Select(Table.Documents, limit: 0).SearchResult.NHits);
+                }
+                finally { app.GM?.CloseOnExit(); }
+            }
+            CollectionAssert.AreEqual(new byte[] { 1 }, File.ReadAllBytes(marker));
+        }
+
+        /// <summary>別のGroongaが使用中なら拒否し、解放された後は再試行できる。</summary>
+        [TestMethod]
+        public void StartupCanRetryAfterDatabaseIsReleased()
+        {
+            var next = new FixtureManager(_directory);
+            try
+            {
+                var failure = Assert.ThrowsException<InazumaSearch.Groonga.Exceptions.GroongaFailure>(() => next.Boot());
+                Assert.AreEqual(InazumaSearch.Groonga.Exceptions.FailureKind.DatabaseInUse, failure.Kind);
+                Assert.IsNull(next.Proc);
+            }
+            finally { next.CloseOnExit(); }
+            _manager.Shutdown();
+            _manager.Boot();
+            Assert.AreEqual(9L, _manager.Select(Table.Documents, limit: 0).SearchResult.NHits);
+        }
+
         // 起動時に設定を読めても置換できない場合、正常なDBに確認ファイルを残さない。
         [TestMethod]
         public void FailedStartupSaveReleasesHealthyDatabase()
@@ -94,7 +138,7 @@ namespace InazumaSearchUnitTest
                 }
                 catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { }
                 Assert.IsFalse(app.GM.Booting);
-                Assert.IsFalse(File.Exists(Path.Combine(_directory, Manager.ReviewFileName)));
+                Assert.IsFalse(File.Exists(Path.Combine(_directory, ".inazuma-lock")));
                 Directory.Delete(backup);
                 Assert.IsTrue(app.Boot());
                 Assert.AreEqual(9L, app.GM.Select(Table.Documents, limit: 0).SearchResult.NHits);
@@ -152,8 +196,8 @@ namespace InazumaSearchUnitTest
                 Assert.AreEqual(success, File.Exists(Path.Combine(destination, Manager.DB_NAME)));
                 if (!success) Assert.AreEqual(scenario == "collision" ? 2 : 1, Directory.GetFiles(destination).Length);
                 app.GM.Shutdown();
-                Assert.IsFalse(File.Exists(Path.Combine(destination, Manager.ReviewFileName)));
-                Assert.IsFalse(File.Exists(Path.Combine(_directory, Manager.ReviewFileName)));
+                Assert.IsFalse(File.Exists(Path.Combine(destination, ".inazuma-lock")));
+                Assert.IsFalse(File.Exists(Path.Combine(_directory, ".inazuma-lock")));
                 app.GM.Boot();
                 Assert.AreEqual(9L, app.GM.Select(Table.Documents, limit: 0).SearchResult.NHits);
             }
@@ -161,7 +205,7 @@ namespace InazumaSearchUnitTest
         }
 
         [TestMethod]
-        public void ManagedChildExitKeepsReviewFileAndPreventsNewProcess()
+        public void ManagedChildExitDoesNotBlockNextSession()
         {
             _manager.Shutdown();
             _manager.Boot();
@@ -173,9 +217,12 @@ namespace InazumaSearchUnitTest
             StringAssert.Contains(failure.Diagnostic, "pid=" + _manager.Proc.Id);
             _manager.CloseOnExit();
             var next = new FixtureManager(_directory);
-            var blocked = Assert.ThrowsException<InazumaSearch.Groonga.Exceptions.GroongaFailure>(() => next.Boot());
-            Assert.AreEqual(InazumaSearch.Groonga.Exceptions.FailureKind.PendingReview, blocked.Kind);
-            Assert.IsNull(next.Proc);
+            try
+            {
+                next.Boot();
+                Assert.AreEqual(9L, next.Select(Table.Documents, limit: 0).SearchResult.NHits);
+            }
+            finally { next.CloseOnExit(); }
         }
 
         [TestMethod]

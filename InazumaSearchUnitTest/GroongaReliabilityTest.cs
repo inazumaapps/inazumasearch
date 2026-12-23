@@ -23,9 +23,19 @@ namespace InazumaSearchUnitTest
         private const string Corrupt = "[[-53,1,0,\"secret\",[]]]";
         private readonly string directory = Path.Combine(Path.GetTempPath(), "GroongaTest-" + Guid.NewGuid());
 
+        private readonly List<Fake> managers = new List<Fake>();
+
+        private Fake CreateFake(string path, string response = One)
+        {
+            var manager = new Fake(path, response);
+            managers.Add(manager);
+            return manager;
+        }
+
         [TestCleanup]
         public void Cleanup()
         {
+            foreach (var manager in managers) manager.CloseOnExit();
             if (Directory.Exists(directory)) Directory.Delete(directory, true);
         }
 
@@ -80,8 +90,8 @@ namespace InazumaSearchUnitTest
             manager.CloseOnExit();
             Assert.IsFalse(manager.Booting);
             Assert.AreEqual("original", File.ReadAllText(manager.DBPath));
-            Assert.AreEqual(kind == FailureKind.Start, File.Exists(Path.Combine(directory, Manager.ReviewFileName)));
-            if (kind != FailureKind.Start) new Fake(directory).CloseOnExit();
+            Assert.IsFalse(File.Exists(Path.Combine(directory, ".inazuma-lock")));
+            if (kind != FailureKind.Start) CreateFake(directory).CloseOnExit();
         }
 
         [DataTestMethod]
@@ -89,7 +99,7 @@ namespace InazumaSearchUnitTest
         [DataRow(DocumentRecordReader.PageSize)]
         public void DuplicateDocumentStopsUpdates(int firstPage)
         {
-            var manager = new Fake(directory);
+            var manager = CreateFake(directory);
             int next = 0;
             Fails(() => DocumentRecordReader.Read((filter, limit) =>
             {
@@ -117,7 +127,7 @@ namespace InazumaSearchUnitTest
         [DataRow(@"[[0,1,0],[[[2],[[""_id"",""UInt32""],[""_key"",""ShortText""],[""file_updated_at"",""Time""],[""size"",""UInt32""],[""file_path"",""ShortText""]],[1,""f:ok"",0,1,""OK""],[2,""f:keep"",0,1,""other""]]]]")]
         public void IncompleteManualListCannotSchedulePurge(string response)
         {
-            var manager = new Fake(directory, response);
+            var manager = CreateFake(directory, response);
             var stack = new Stack<IWork>();
             var crawl = new ManualCrawl(new TestApp(manager), false);
             Fails(() => crawl.Execute(stack, new Result(), CancellationToken.None), FailureKind.InvalidDocuments);
@@ -157,7 +167,7 @@ namespace InazumaSearchUnitTest
         [TestMethod]
         public void LabelReadFailurePreservesSettingsAndSkipsWrite()
         {
-            var manager = new Fake(directory, Corrupt);
+            var manager = CreateFake(directory, Corrupt);
             var app = new TestApp(manager);
             var store = new FolderStore();
             var folder = new UserSetting.TargetFolder { Path = "example", Label = "old" };
@@ -224,7 +234,7 @@ namespace InazumaSearchUnitTest
         [TestMethod]
         public void InvalidSearchNeverLearnsOrSelects()
         {
-            var manager = new Fake(directory);
+            var manager = CreateFake(directory);
             var api = new TestApi(manager);
             var query = Query();
             Assert.IsNull(api.Search(null, learning: true));
@@ -265,7 +275,7 @@ namespace InazumaSearchUnitTest
         [DataRow("[[-1,1,0,\"system error[320]\"]]", "診断ログ", false)]
         public void SearchShowsClassifiedFailure(string response, string text, bool blocked)
         {
-            var manager = new Fake(directory, response);
+            var manager = CreateFake(directory, response);
             var api = new TestApi(manager);
             Assert.IsNull(api.Search(Query()));
             StringAssert.Contains(api.Notice, text);
@@ -284,7 +294,7 @@ namespace InazumaSearchUnitTest
         [DataRow(null, "応答")]
         public void ProbeReportsItsOwnFailure(string response, string reason)
         {
-            var manager = new Fake(directory);
+            var manager = CreateFake(directory);
             var replies = new Queue<string>(new[] { Syntax, response });
             manager.Reply = replies.Dequeue;
             var api = new TestApi(manager);
@@ -296,7 +306,7 @@ namespace InazumaSearchUnitTest
         [TestMethod]
         public void BusyReadRetriesOnceWithoutRelearning()
         {
-            var manager = new Fake(directory);
+            var manager = CreateFake(directory);
             var replies = new Queue<string>(new[] { One, Busy, Busy });
             manager.Reply = replies.Dequeue;
             var api = new TestApi(manager);
@@ -311,7 +321,7 @@ namespace InazumaSearchUnitTest
         [TestMethod]
         public void TransientSharingViolationReturnsRealZeroHitsAfterOneLearningWrite()
         {
-            var manager = new Fake(directory);
+            var manager = CreateFake(directory);
             var replies = new Queue<string>(new[] { One, Busy, "[[0,1,0],[[[0],[]],[[0],[]],[[0],[]]]]" });
             manager.Reply = replies.Dequeue;
             var api = new TestApi(manager);
@@ -325,7 +335,7 @@ namespace InazumaSearchUnitTest
         [TestMethod]
         public void LearningFailureIsNotResubmitted()
         {
-            var manager = new Fake(directory, null);
+            var manager = CreateFake(directory, null);
             var api = new TestApi(manager);
             api.AddUserInputLog(DateTime.Now, "secret");
             Assert.IsNull(api.Search(Query(), learning: true));
@@ -338,7 +348,7 @@ namespace InazumaSearchUnitTest
         [TestMethod]
         public void ChildExitBetweenAttemptsStopsRetry()
         {
-            var manager = new Fake(directory);
+            var manager = CreateFake(directory);
             manager.Reply = () => { manager.Dead = true; return Busy; };
             var error = Fails(() => manager.Select(Table.Documents, retryReadOnly: true), FailureKind.Exit);
             StringAssert.Contains(error.Diagnostic, "first=SharingViolation retry=failed");
@@ -348,7 +358,7 @@ namespace InazumaSearchUnitTest
         [TestMethod]
         public void TransientSharingViolationRecovers()
         {
-            var manager = new Fake(directory);
+            var manager = CreateFake(directory);
             var replies = new Queue<string>(new[] { Busy, Empty });
             manager.Reply = replies.Dequeue;
             Assert.AreEqual(0L, manager.Select(Table.Documents, retryReadOnly: true).SearchResult.NHits);
@@ -359,7 +369,7 @@ namespace InazumaSearchUnitTest
         [TestMethod]
         public void ArbitrarySelectAndLoadAreNeverRetried()
         {
-            var manager = new Fake(directory, Busy);
+            var manager = CreateFake(directory, Busy);
             Fails(() => manager.Select(Table.Documents), FailureKind.SharingViolation);
             Fails(() => manager.Select(Table.Documents, scorer: "x=1", retryReadOnly: true), FailureKind.SharingViolation);
             Fails(() => Load(manager), FailureKind.SharingViolation);
@@ -371,7 +381,7 @@ namespace InazumaSearchUnitTest
         [TestMethod]
         public void EofPreservesFoldersWithUnknownCounts()
         {
-            var manager = new Fake(directory, null);
+            var manager = CreateFake(directory, null);
             var api = new TestApi(manager);
             foreach (var name in new[] { "one", "two" })
                 api.App.UserSettings.TargetFolders.Add(new UserSetting.TargetFolder { Path = name });
@@ -385,7 +395,7 @@ namespace InazumaSearchUnitTest
         [TestMethod]
         public void HighlightDistinguishesNoMatchAndUnavailableBody()
         {
-            var manager = new Fake(directory, Empty);
+            var manager = CreateFake(directory, Empty);
             var api = new TestApi(manager);
             Assert.AreEqual("null", api.GetHighlightedBody("key", "secret", null));
             manager.Reply = () => Body;
@@ -396,7 +406,7 @@ namespace InazumaSearchUnitTest
         [TestMethod]
         public void UnknownCommandErrorIsNotHidden()
         {
-            var manager = new Fake(directory, "[[-999,1,0,\"secret\"]]");
+            var manager = CreateFake(directory, "[[-999,1,0,\"secret\"]]");
             var api = new TestApi(manager);
             Fails(() => api.Search(Query()), FailureKind.Command);
             Assert.IsNull(api.Notice);
@@ -443,7 +453,7 @@ namespace InazumaSearchUnitTest
         [DataRow("[[0,1,2],[[[-1],[]]]]", FailureKind.InvalidBody)]
         public void InvalidResponseIsNotZeroHits(string response, FailureKind kind)
         {
-            var manager = new Fake(directory, response);
+            var manager = CreateFake(directory, response);
             Fails(() => manager.Select(Table.Documents, limit: 0), kind);
             Fails(() => manager.Select(Table.Documents), FailureKind.PendingReview);
             Assert.AreEqual(2, manager.Sent.Count);
@@ -456,9 +466,10 @@ namespace InazumaSearchUnitTest
         [DataRow("[[-35,1,0,\"secret\"]]", FailureKind.Command)]
         [DataRow(Corrupt, FailureKind.Corrupt)]
         [DataRow("write", FailureKind.Send)]
-        public void UnconfirmedUpdateSurvivesRestart(string response, FailureKind kind)
+        public void UnconfirmedUpdateStopsCurrentSessionWithoutResending(string response, FailureKind kind)
         {
-            var manager = new Fake(directory, response) { BrokenWrite = response == "write" };
+            var manager = CreateFake(directory, response);
+            manager.BrokenWrite = response == "write";
             var app = new TestApp(manager);
             var result = new Result();
             var ex = Fails(() => new Update(app).Execute(null, result, CancellationToken.None), kind);
@@ -470,8 +481,9 @@ namespace InazumaSearchUnitTest
             Assert.IsFalse(app.Crawler.CanStartCrawl);
             app.Crawler.StartAlwaysCrawl();
             Assert.IsFalse(app.Crawler.AlwaysCrawlIsRunning);
+            Fails(() => CreateFake(directory), FailureKind.DatabaseInUse);
             manager.CloseOnExit();
-            Fails(() => new Fake(directory), FailureKind.PendingReview);
+            CreateFake(directory).Shutdown();
         }
 
         [DataTestMethod]
@@ -479,7 +491,7 @@ namespace InazumaSearchUnitTest
         [DataRow(false)]
         public void WaitingWriterCannotPassFailedLoadOrPurge(bool purge)
         {
-            var manager = new Fake(directory);
+            var manager = CreateFake(directory);
             var inside = new ManualResetEventSlim();
             var release = new ManualResetEventSlim();
             manager.Reply = () => { inside.Set(); release.Wait(2000); return Corrupt; };
@@ -538,7 +550,7 @@ namespace InazumaSearchUnitTest
         [TestMethod]
         public async Task ResumeWaitsForStopAndStartsOnlyOnce()
         {
-            var manager = new Fake(directory);
+            var manager = CreateFake(directory);
             var app = new TestApp(manager);
             app.UserSettings.PlainData.AlwaysCrawlMode = true;
             var running = new TaskCompletionSource<bool>();
@@ -562,7 +574,7 @@ namespace InazumaSearchUnitTest
         [TestMethod]
         public void ResumeChecksModeManualCrawlAndDatabase()
         {
-            var manager = new Fake(directory);
+            var manager = CreateFake(directory);
             var app = new TestApp(manager);
             var crawler = new RestartCrawler(app, Task.FromResult(true));
             crawler.ResumeAlwaysCrawlIfEnabled();
@@ -596,7 +608,7 @@ namespace InazumaSearchUnitTest
         [TestMethod]
         public void ResidentFailureDisposesWatcherAndNotifiesOnlyOnce()
         {
-            var manager = new Fake(directory, Corrupt);
+            var manager = CreateFake(directory, Corrupt);
             var app = new TestApp(manager);
             app.UserSettings.TargetFolders.Add(new UserSetting.TargetFolder { Path = directory });
             app.UserSettings.PlainData.AlwaysCrawlMode = true;
@@ -616,7 +628,7 @@ namespace InazumaSearchUnitTest
         [TestMethod]
         public void SerializationFailureDoesNotSendAnything()
         {
-            var manager = new Fake(directory);
+            var manager = CreateFake(directory);
             var document = new Dictionary<string, object> { { "_key", "existing" } };
             document["secret"] = document;
             Fails(() => DocumentFileUpdate.StoreDocument(manager, document), FailureKind.Prepare);
@@ -627,7 +639,7 @@ namespace InazumaSearchUnitTest
         [TestMethod]
         public void OnlySuccessfulBoundaryReboots()
         {
-            var manager = new Fake(directory);
+            var manager = CreateFake(directory);
             var update = new Update(new TestApp(manager));
             var result = new Result { Updated = 198 };
             update.Execute(null, result, CancellationToken.None);
@@ -636,13 +648,13 @@ namespace InazumaSearchUnitTest
             Assert.AreEqual(2, manager.Starts);
             Assert.AreEqual(200, result.Updated);
             manager.Shutdown();
-            new Fake(directory).Shutdown();
+            CreateFake(directory).Shutdown();
         }
 
         [TestMethod]
         public void ShutdownSerializesWithSelect()
         {
-            var manager = new Fake(directory);
+            var manager = CreateFake(directory);
             var inside = new ManualResetEventSlim();
             var release = new ManualResetEventSlim();
             manager.Reply = () => { inside.Set(); release.Wait(2000); return Empty; };
@@ -659,7 +671,8 @@ namespace InazumaSearchUnitTest
         [TestMethod]
         public void TimeoutCannotSupplyNextResponse()
         {
-            var manager = new Fake(directory) { TimeoutMs = 50 };
+            var manager = CreateFake(directory);
+            manager.TimeoutMs = 50;
             manager.Reply = () => { Thread.Sleep(250); return Empty; };
             Fails(() => manager.Select(Table.Documents), FailureKind.Timeout);
             Fails(() => manager.Reboot(), FailureKind.PendingReview);
@@ -669,7 +682,7 @@ namespace InazumaSearchUnitTest
         [TestMethod]
         public void ReadFailureIsSanitized()
         {
-            var manager = new Fake(directory);
+            var manager = CreateFake(directory);
             manager.Reply = () => { throw new IOException("secret"); };
             Fails(() => manager.Select(Table.Documents), FailureKind.Receive);
         }
@@ -679,11 +692,13 @@ namespace InazumaSearchUnitTest
         [DataRow(false)]
         public void AbnormalExitPreventsRestart(bool alreadyExited)
         {
-            var manager = new Fake(directory) { Dead = alreadyExited, Stuck = !alreadyExited };
+            var manager = CreateFake(directory);
+            manager.Dead = alreadyExited;
+            manager.Stuck = !alreadyExited;
             Fails(() => manager.Reboot(), FailureKind.Exit);
             Assert.AreEqual(!alreadyExited, manager.Sent.Contains("quit"));
             Assert.AreEqual(1, manager.Starts);
-            Fails(() => new Fake(directory), FailureKind.PendingReview);
+            Fails(() => manager.Boot(), FailureKind.PendingReview);
         }
 
         [TestMethod]

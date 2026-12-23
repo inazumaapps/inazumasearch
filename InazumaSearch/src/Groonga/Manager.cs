@@ -82,11 +82,11 @@ namespace InazumaSearch.Groonga
                 if (RecoveryRequired) throw new GroongaFailure(FailureKind.PendingReview);
                 try
                 {
-                    // 障害発生後のディスク書き込みに頼らない。異常終了・競合時も再オープンしない。
+                    // 前回の終了状態は起動条件にせず、現在の使用だけを排他制御する。
                     System.IO.Directory.CreateDirectory(DBDirPath);
                     if (useMoveGuard)
                     {
-                        if (guardPath == null || !System.IO.File.Exists(DBPath))
+                        if (guard == null || !System.IO.File.Exists(DBPath))
                             throw new System.IO.IOException("移動中のデータベースを確認できません。");
                     }
                     else AcquireGuard();
@@ -101,11 +101,13 @@ namespace InazumaSearch.Groonga
                 }
                 catch (GroongaFailure failure)
                 {
+                    if (Proc == null) ReleaseGuard();
                     if (!RecoveryRequired) RecordFailure(failure, "boot", true);
                     throw;
                 }
                 catch (Exception ex) when (IsProcessError(ex))
                 {
+                    if (Proc == null) ReleaseGuard();
                     var failure = new GroongaFailure(FailureKind.Start);
                     RecordFailure(failure, "boot", true);
                     throw failure;
@@ -113,27 +115,40 @@ namespace InazumaSearch.Groonga
             }
         }
 
-        internal const string ReviewFileName = ".inazuma-review";
-        private string guardPath;
+        private System.IO.FileStream guard;
 
+        /// <summary>プロセス終了時にOSが解放するロック。ファイルの有無や内容は判定に使わない。</summary>
         private void AcquireGuard()
         {
-            var path = Path.Combine(DBDirPath, ReviewFileName);
             try
             {
-                using (var stream = new System.IO.FileStream(path, System.IO.FileMode.CreateNew,
-                    System.IO.FileAccess.Write, System.IO.FileShare.None))
+                guard = new System.IO.FileStream(Path.Combine(DBDirPath, ".inazuma-lock"),
+                    System.IO.FileMode.OpenOrCreate, System.IO.FileAccess.ReadWrite, System.IO.FileShare.None,
+                    1, System.IO.FileOptions.DeleteOnClose);
+
+                // 旧版や外部で起動したGroongaはこのロックを持たない。使用中のDB本体への書き込みも避ける。
+                if (System.IO.File.Exists(DBPath))
                 {
-                    stream.WriteByte(1);
-                    stream.Flush(true);
+                    using (System.IO.File.Open(DBPath, System.IO.FileMode.Open, System.IO.FileAccess.Read,
+                        System.IO.FileShare.Read)) { }
                 }
-                guardPath = path;
             }
-            catch (System.IO.IOException)
+            catch (System.IO.IOException ex) when ((ex.HResult & 0xffff) == 32 || (ex.HResult & 0xffff) == 33)
             {
-                if (System.IO.File.Exists(path)) throw new GroongaFailure(FailureKind.PendingReview);
+                ReleaseGuard();
+                throw new GroongaFailure(FailureKind.DatabaseInUse);
+            }
+            catch
+            {
+                ReleaseGuard();
                 throw;
             }
+        }
+
+        private void ReleaseGuard()
+        {
+            guard?.Dispose();
+            guard = null;
         }
 
         private static bool IsProcessError(Exception ex)
@@ -168,11 +183,9 @@ namespace InazumaSearch.Groonga
             try { StartChild(); }
             catch (System.ComponentModel.Win32Exception ex) when (StartFailure(ex.NativeErrorCode) != FailureKind.Start)
             {
-                // UseShellExecute=false。CreateProcess が拒否された場合だけ今回の確認ファイルを解放する。
+                // CreateProcessが拒否された場合は、原因に応じたエラーを返す。
                 Proc.Dispose();
                 Proc = null;
-                System.IO.File.Delete(guardPath);
-                guardPath = null;
                 throw new GroongaFailure(StartFailure(ex.NativeErrorCode));
             }
             catch
@@ -259,7 +272,6 @@ namespace InazumaSearch.Groonga
                 try
                 {
                     if (!FinishProcess()) error = error ?? new GroongaFailure(FailureKind.Exit);
-                    if (error == null && !RecoveryRequired && !keepGuard) ReleaseGuard();
                 }
                 catch (Exception ex) when (IsProcessError(ex))
                 {
@@ -272,7 +284,11 @@ namespace InazumaSearch.Groonga
                 }
                 if (RecoveryRequired) throw new GroongaFailure(FailureKind.PendingReview);
             }
-            finally { Monitor.Exit(Locker); }
+            finally
+            {
+                try { if (Proc == null && !keepGuard) ReleaseGuard(); }
+                finally { Monitor.Exit(Locker); }
+            }
         }
 
         public void Reboot()
@@ -341,16 +357,18 @@ namespace InazumaSearch.Groonga
             {
                 if (Booting || RecoveryRequired) throw new InvalidOperationException("データベースを初期化できません。");
                 if (!System.IO.File.Exists(DBPath)) return;
-                // Shutdown 後に他プロセスが開いた場合も破棄しない。中断時は確認ファイルを残す。
+                // Shutdown後に他プロセスが開いた場合も破棄しない。
                 AcquireGuard();
-                var files = GetDBFiles();
-                if (!files.Any(p => string.Equals(Path.GetFileName(p), DB_NAME, StringComparison.OrdinalIgnoreCase)))
-                    throw new System.IO.InvalidDataException("データベースの形式を確認できません。");
-                foreach (var path in files.Where(p => !string.Equals(Path.GetFileName(p), DB_NAME, StringComparison.OrdinalIgnoreCase)))
-                    System.IO.File.Delete(path);
-                System.IO.File.Delete(DBPath);
-                System.IO.File.Delete(guardPath);
-                guardPath = null;
+                try
+                {
+                    var files = GetDBFiles();
+                    if (!files.Any(p => string.Equals(Path.GetFileName(p), DB_NAME, StringComparison.OrdinalIgnoreCase)))
+                        throw new System.IO.InvalidDataException("データベースの形式を確認できません。");
+                    foreach (var path in files.Where(p => !string.Equals(Path.GetFileName(p), DB_NAME, StringComparison.OrdinalIgnoreCase)))
+                        System.IO.File.Delete(path);
+                    System.IO.File.Delete(DBPath);
+                }
+                finally { ReleaseGuard(); }
             }
         }
 

@@ -6,7 +6,7 @@ namespace InazumaSearch.Groonga.Exceptions
     {
         Command, Corrupt, BodyDecompression, Compression, SharingViolation,
         Stopped, Start, PendingReview, Prepare, Send, Receive, EndOfStream, EmptyLine,
-        InvalidJson, InvalidHeader, InvalidBody, UnexpectedCount, Timeout, Exit, InvalidDocuments, PolicyBlocked, MissingExecutable, AccessDenied
+        InvalidJson, InvalidHeader, InvalidBody, UnexpectedCount, Timeout, Exit, InvalidDocuments, PolicyBlocked, MissingExecutable, AccessDenied, DatabaseInUse
     }
 
     // 例外は障害報告にも渡る。生の応答や入出力例外を保持しない。
@@ -44,6 +44,8 @@ namespace InazumaSearch.Groonga.Exceptions
                         return "圧縮データの処理に失敗しました（-79）。DBと設定を退避し、圧縮データの状態を確認してください。";
                     case FailureKind.SharingViolation:
                         return "Windows の共有違反です。DB保存先を使用中のプロセスを調べ、競合を解消してください。";
+                    case FailureKind.DatabaseInUse:
+                        return "検索データベースをほかのプロセスが使用しています。使用中のアプリを終了してから再試行してください。";
                     case FailureKind.PendingReview:
                         return "DBが使用中か、前回の処理結果が未確認です。他のGroongaが停止しているか確認してください。" + protect;
                     case FailureKind.Prepare:

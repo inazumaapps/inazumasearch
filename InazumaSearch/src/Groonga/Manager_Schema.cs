@@ -215,7 +215,7 @@ namespace InazumaSearch.Groonga
             if (nextSchemaVer == 2)
             {
 
-                // 外部ツールも同じDBを開くので、終了を確認するまで排他と確認ファイルを維持する。
+                // 外部ツールも同じDBを開くので、実行中は排他を維持する。
                 lock (Locker)
                 {
                     Shutdown();
@@ -233,8 +233,6 @@ namespace InazumaSearch.Groonga
                                 throw failure;
                             }
                         }
-                        System.IO.File.Delete(guardPath);
-                        guardPath = null;
                     }
                     catch (System.Exception ex) when (IsProcessError(ex))
                     {
@@ -242,6 +240,7 @@ namespace InazumaSearch.Groonga
                         RecordFailure(failure, "dataset", true);
                         throw failure;
                     }
+                    finally { ReleaseGuard(); }
                     Boot();
                 }
             }

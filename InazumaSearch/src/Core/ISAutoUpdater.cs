@@ -42,6 +42,9 @@ namespace InazumaSearch
             if (!IsInitialized)
             {
                 AutoUpdater.CheckForUpdateEvent += AutoUpdaterOnCheckForUpdateEvent;
+
+                // CEFのスレッドから更新確認を開始した場合も、通常の終了処理でDBを閉じる。
+                AutoUpdater.ApplicationExitEvent += System.Windows.Forms.Application.Exit;
                 AutoUpdater.ShowRemindLaterButton = false;
                 AutoUpdater.ShowSkipButton = false;
                 AutoUpdater.PersistenceProvider = new JsonFilePersistenceProvider("autoupdate-setting.json");

@@ -8,14 +8,7 @@ namespace InazumaSearch.Groonga
 {
     public partial class Manager
     {
-        private void ReleaseGuard()
-        {
-            if (guardPath == null) return;
-            File.Delete(guardPath);
-            guardPath = null;
-        }
-
-        // 新しいDBを開いて設定を保存するまで、元のDB一式と確認ファイルを保持する。
+        // 新しいDBを開いて設定を保存するまで、元のDB一式とロックを保持する。
         internal void MoveDatabaseTo(Manager destination, Action commit, IProgress<ProgressGuageState> progress)
         {
             lock (Locker)
@@ -59,11 +52,14 @@ namespace InazumaSearch.Groonga
                     throw;
                 }
 
-                // ここからは新しいDBが正。削除中断時は旧側に確認ファイルを残す。
-                foreach (var path in files.Where(path => !string.Equals(path, DBPath, StringComparison.OrdinalIgnoreCase)))
-                    File.Delete(path);
-                File.Delete(DBPath);
-                ReleaseGuard();
+                // ここからは新しいDBが正。旧DBを削除してから排他を解く。
+                try
+                {
+                    foreach (var path in files.Where(path => !string.Equals(path, DBPath, StringComparison.OrdinalIgnoreCase)))
+                        File.Delete(path);
+                    File.Delete(DBPath);
+                }
+                finally { ReleaseGuard(); }
             }
         }
 
@@ -95,10 +91,13 @@ namespace InazumaSearch.Groonga
 
         private void DiscardMoveCopies(List<string> copies)
         {
-            if (Booting || Proc != null) Shutdown(keepGuard: true);
-            if (RecoveryRequired) return;
-            foreach (var path in copies) File.Delete(path);
-            ReleaseGuard();
+            try
+            {
+                if (Booting || Proc != null) Shutdown(keepGuard: true);
+                if (RecoveryRequired) return;
+                foreach (var path in copies) File.Delete(path);
+            }
+            finally { if (Proc == null) ReleaseGuard(); }
         }
     }
 }
