@@ -682,5 +682,42 @@ namespace InazumaSearchUnitTest
             Assert.AreEqual(1, manager.Starts);
             Fails(() => new Fake(directory), FailureKind.PendingReview);
         }
+
+        [TestMethod]
+        public void IgnoreChangesRejectStaleRevisionAndKeepLabel()
+        {
+            var store = new FolderStore();
+            var folder = new UserSetting.TargetFolder { Path = @"C:\docs", Label = "work" };
+            store.TryAddFolder(folder);
+            var updated = store.ChangeIgnoreSettings(folder.Path, folder.Revision, new[] { "*.tmp" }, false);
+            Assert.AreEqual("work", updated.Label);
+            Assert.IsNull(store.ChangeIgnoreSettings(folder.Path, folder.Revision, new[] { "*" }, false));
+            var appended = store.ChangeIgnoreSettings(folder.Path, updated.Revision, new[] { "*.bak" }, true);
+            CollectionAssert.AreEqual(new[] { "*.tmp", "*.bak" }, appended.IgnoreSettingLines);
+            Assert.IsTrue(store.TryDeleteFolder(folder.Path, appended.Revision));
+            store.TryAddFolder(new UserSetting.TargetFolder { Path = folder.Path });
+            Assert.IsNull(store.ChangeIgnoreSettings(folder.Path, appended.Revision, new[] { "*" }, true));
+        }
+
+        [TestMethod]
+        public void SettingsKeepLastGoodVersionAndRejectInvalidData()
+        {
+            var path = Path.Combine(directory, "settings.json");
+            var store = UserSetting.Store.Setup(path);
+            store.TryAddFolder(new UserSetting.TargetFolder { Path = @"C:\docs" });
+            store.Save();
+            var backup = File.ReadAllText(path + ".bak");
+            Assert.AreEqual(@"C:\docs", UserSetting.Store.Setup(path).TargetFolders.Single().Path);
+            foreach (var invalid in new[] { "", "null", "{\"TargetFolders\":null}", "{\"TargetFolders\":[null]}" })
+            {
+                File.WriteAllText(path, invalid);
+                Assert.ThrowsException<InvalidDataException>(() => UserSetting.Store.Setup(path));
+                Assert.AreEqual(invalid, File.ReadAllText(path));
+                Assert.AreEqual(backup, File.ReadAllText(path + ".bak"));
+            }
+            File.Delete(path);
+            Assert.ThrowsException<InvalidDataException>(() => UserSetting.Store.Setup(path));
+            Assert.IsFalse(File.Exists(path));
+        }
     }
 }

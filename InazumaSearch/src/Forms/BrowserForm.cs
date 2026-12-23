@@ -284,7 +284,7 @@ namespace InazumaSearch.Forms
                     var baseDirPath = folder.Path;
                     var relPath = path.Substring(baseDirPath.TrimEnd('\\').Length + 1);
                     var defaultPattern = (relPath.Contains(@"\") ? relPath : $@"\{relPath}");
-                    var dialog = new IgnoreEditForm(IgnoreEditForm.EditMode.APPEND, baseDirPath, defaultPattern, App);
+                    var dialog = new IgnoreEditForm(IgnoreEditForm.EditMode.APPEND, baseDirPath, defaultPattern, App, folder.Revision);
                     var res = dialog.ShowDialog(form);
                     if (res == DialogResult.OK)
                     {
@@ -295,13 +295,13 @@ namespace InazumaSearch.Forms
 
             }
 
-            public void ShowIgnoreEditFormFromSetting(string dirPath)
+            public void ShowIgnoreEditFormFromSetting(string dirPath, string revision)
             {
                 // 無視設定フォームを開く
                 OwnerForm.InvokeOnUIThread((form) =>
                 {
                     // 無視設定ダイアログを開く
-                    var dialog = new IgnoreEditForm(IgnoreEditForm.EditMode.UPDATE, dirPath, "", App);
+                    var dialog = new IgnoreEditForm(IgnoreEditForm.EditMode.UPDATE, dirPath, "", App, revision);
                     var res = dialog.ShowDialog(form);
                     if (res == DialogResult.OK)
                     {

@@ -191,8 +191,8 @@ $(function () {
 
     $('ul.collection').on('click', 'a.ignore-setting-edit-link', function () {
         var $li = $(this).closest('li');
-        api.showIgnoreEditFormFromSetting($li.find('.path').text());
-        updateCountsAsync(); // 登録済み文書数、無視設定数のカウントを更新
+        api.showIgnoreEditFormFromSetting($li.find('.path').text(), $li.data('revision'));
+        location.reload(); // 保存後の版と他画面による変更を取り直す
         return false;
     });
 

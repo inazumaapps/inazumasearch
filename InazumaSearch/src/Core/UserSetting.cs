@@ -1,7 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
-using Alphaleonis.Win32.Filesystem;
+using System.IO;
 using Newtonsoft.Json;
 using Semver;
 
@@ -83,14 +83,39 @@ namespace InazumaSearch.Core
 
             private void SaveCore()
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(SettingFilePath));
-                File.WriteAllText(SettingFilePath, JsonConvert.SerializeObject(PlainData));
-                NLog.LogManager.GetCurrentClassLogger().Trace("設定ファイル保存 - {0}", JsonConvert.SerializeObject(PlainData));
+                var dir = Path.GetDirectoryName(SettingFilePath);
+                Directory.CreateDirectory(dir);
+                var temp = Path.Combine(dir, Path.GetRandomFileName());
+                var json = JsonConvert.SerializeObject(PlainData);
+                var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                try
+                {
+                    using (stream)
+                    {
+                        var bytes = System.Text.Encoding.UTF8.GetBytes(json);
+                        stream.Write(bytes, 0, bytes.Length);
+                        stream.Flush(true);
+                    }
+                    ReadSettings(temp);
+                    if (File.Exists(SettingFilePath)) File.Replace(temp, SettingFilePath, SettingFilePath + ".bak");
+                    else File.Move(temp, SettingFilePath);
+                }
+                finally { File.Delete(temp); }
+            }
+
+            private static PlainData ReadSettings(string path)
+            {
+                var data = JsonConvert.DeserializeObject<PlainData>(File.ReadAllText(path));
+                if (data == null || data.TargetFolders == null || data.TargetFolders.Any(f =>
+                        f == null || string.IsNullOrWhiteSpace(f.Path) || f.IgnoreSettingLines == null) ||
+                    (data.SettingVersion > 2 && (data.TextExtensions == null || data.TextExtensions.Any(e => e == null))))
+                    throw new InvalidDataException("設定ファイルの内容が不正です。");
+                return data;
             }
 
             public void Load()
             {
-                PlainData = JsonConvert.DeserializeObject<PlainData>(File.ReadAllText(SettingFilePath));
+                PlainData = ReadSettings(SettingFilePath);
 
                 // 補正
                 foreach (var f in TargetFolders)
@@ -118,6 +143,8 @@ namespace InazumaSearch.Core
                 // ファイルが存在しない場合は、ユーザーIDを生成して新規ファイルを作成
                 if (!File.Exists(store.SettingFilePath))
                 {
+                    if (File.Exists(store.SettingFilePath + ".bak"))
+                        throw new InvalidDataException("設定のバックアップが残っています。");
                     store.PlainData.UserUuid = Guid.NewGuid().ToString();
                     store.Save();
                 }
@@ -208,6 +235,24 @@ namespace InazumaSearch.Core
                     folders.Remove(target);
                     SaveTargetFolders(folders);
                     return true;
+                }
+            }
+
+            internal TargetFolder ChangeIgnoreSettings(string path, string revision, IEnumerable<string> lines, bool append)
+            {
+                lock (FolderLock)
+                {
+                    var target = FindFolder(path, revision);
+                    if (target == null) return null;
+                    var replacement = new TargetFolder
+                    {
+                        Path = target.Path, Type = target.Type, Label = target.Label,
+                        IgnoreSettingLines = (append ? target.IgnoreSettingLines.Concat(lines) : lines).ToList()
+                    };
+                    var folders = new List<TargetFolder>(TargetFolders);
+                    folders[folders.IndexOf(target)] = replacement;
+                    SaveTargetFolders(folders);
+                    return replacement;
                 }
             }
 

@@ -249,7 +249,16 @@ namespace InazumaSearch.Core
             Logger.Info("アプリケーション起動中...");
 
             // ユーザー設定の読み込み
-            UserSettings = UserSetting.Store.Setup(UserSettingPath);
+            try { UserSettings = UserSetting.Store.Setup(UserSettingPath); }
+            catch (Exception ex) when (ex is System.IO.IOException || ex is System.IO.InvalidDataException ||
+                ex is UnauthorizedAccessException || ex is Newtonsoft.Json.JsonException)
+            {
+                Logger.Error(ex, "ユーザー設定を読み込めません。");
+                Util.ShowErrorMessage("設定ファイルを読み込めないため起動を中止します。\n" + UserSettingPath +
+                    "\n\nファイルのアクセス権と内容を確認してください。破損している場合は設定フォルダを退避し、" +
+                    "正常なバックアップ（UserSettings.json.bak など）があれば UserSettings.json にコピーして再起動してください。");
+                return false;
+            }
 
             // Groongaの起動 (Groongaが存在しなければ終了)
             GM = new Groonga.Manager(DBDirPath, LogDirPath, DebugMode);

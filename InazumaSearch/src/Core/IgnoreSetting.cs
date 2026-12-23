@@ -196,15 +196,11 @@ namespace InazumaSearch.Core
         public virtual bool IsMatch(string path, bool isDirectory)
         {
             // 小文字に変換してから比較
-            var pathLower = path.ToLower();
-            if (pathLower.StartsWith(DirPathLower))
+            var pathLower = path.Replace('/', '\\').ToLower();
+            if (pathLower.StartsWith(DirPathLower + "\\", System.StringComparison.Ordinal))
             {
-                // 長さが同じなら同フォルダとみなしてスキップ
-                if (pathLower.Length == DirPathLower.Length) return false;
-
                 // 相対パスとファイル名取得
                 var relPath = pathLower.Substring(DirPathLower.Length + 1);
-                var fileName = Path.GetFileName(pathLower);
 
                 // マッチするパターンが1つでもあるならtrue
                 foreach (var pattern in Patterns)

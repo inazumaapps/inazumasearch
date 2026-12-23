@@ -166,5 +166,14 @@ namespace InazumaSearchUnitTest
                 }
             }
         }
+
+        [TestMethod]
+        public void IgnoreIsLimitedToPathComponents()
+        {
+            var setting = IgnoreSetting.Load(@"C:\watch\", new[] { "sub/" });
+            Assert.IsTrue(setting.IsMatch(@"C:\WATCH\sub\book.txt", false));
+            Assert.IsFalse(setting.IsMatch(@"C:\watchExtra\other\sub\book.txt", false));
+            Assert.IsTrue(IgnoreSetting.Load(@"C:\", new[] { "sub/" }).IsMatch(@"C:\sub", true));
+        }
     }
 }

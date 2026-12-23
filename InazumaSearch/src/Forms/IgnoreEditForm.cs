@@ -24,26 +24,26 @@ namespace InazumaSearch.Forms
             UPDATE
         }
         private CancellationTokenSource currentCTokenSource = null;
-        private Task<List<string>> searchTask = null;
 
         private readonly EditMode editMode;
         private readonly string baseDirPath;
         private readonly string defaultPattern;
         private readonly InazumaSearch.Core.Application _app;
 
-        private UserSetting.TargetFolder originalFolder;
+        private readonly string revision;
         private bool isShown = false;
 
         /// <summary>
         /// コンストラクタ
         /// </summary>
-        public IgnoreEditForm(EditMode editMode, string baseDirPath, string defaultPattern, InazumaSearch.Core.Application app)
+        public IgnoreEditForm(EditMode editMode, string baseDirPath, string defaultPattern, InazumaSearch.Core.Application app, string revision)
         {
             InitializeComponent();
             this.editMode = editMode;
             this.baseDirPath = baseDirPath;
             this.defaultPattern = defaultPattern;
             _app = app;
+            this.revision = revision;
         }
 
         /// <summary>
@@ -51,10 +51,10 @@ namespace InazumaSearch.Forms
         /// </summary>
         private void IgnoreEditForm_Load(object sender, EventArgs e)
         {
-            originalFolder = _app.UserSettings.TargetFolders.FirstOrDefault(f => f.Path == baseDirPath);
+            var originalFolder = _app.UserSettings.FindFolder(baseDirPath, revision);
             if (originalFolder == null)
             {
-                Util.ShowErrorMessage(this, "対象フォルダが登録されていません。設定を確認してください。");
+                Util.ShowErrorMessage(this, "対象フォルダが変更されました。設定を開き直してください。");
                 DialogResult = DialogResult.Cancel;
                 Close();
                 return;
@@ -81,8 +81,18 @@ namespace InazumaSearch.Forms
         /// </summary>
         private void BtnSave_Click(object sender, EventArgs e)
         {
-            // 無視設定を更新
-            var setting = _app.UserSettings.FindFolder(baseDirPath, originalFolder.Revision);
+            var inputLines = TxtSetting.Text.Replace("\r", "").Split('\n').Where(line => !string.IsNullOrWhiteSpace(line));
+            UserSetting.TargetFolder setting;
+            try
+            {
+                setting = _app.UserSettings.ChangeIgnoreSettings(baseDirPath, revision, inputLines, editMode == EditMode.APPEND);
+            }
+            catch (Exception ex) when (ex is System.IO.IOException || ex is UnauthorizedAccessException)
+            {
+                _app.Logger.Error(ex, "無視設定の保存に失敗しました。");
+                Util.ShowErrorMessage(this, "設定を保存できませんでした。空き容量とアクセス権を確認してください。");
+                return;
+            }
             if (setting == null)
             {
                 Util.ShowErrorMessage(this, "対象フォルダが変更されました。設定を開き直してください。");
@@ -90,19 +100,6 @@ namespace InazumaSearch.Forms
                 Close();
                 return;
             }
-            var inputLines = TxtSetting.Text.Replace("\r", "").Split('\n').Where(line => !string.IsNullOrWhiteSpace(line));
-
-            switch (editMode)
-            {
-                case EditMode.APPEND:
-                    setting.IgnoreSettingLines.AddRange(inputLines);
-                    break;
-
-                case EditMode.UPDATE:
-                    setting.IgnoreSettingLines = inputLines.ToList();
-                    break;
-            }
-            _app.UserSettings.Save();
 
             // DB内から無視パターンに一致するレコードを削除
             var ignoreSetting = IgnoreSetting.Load(baseDirPath, setting.IgnoreSettingLines);
@@ -139,95 +136,49 @@ namespace InazumaSearch.Forms
             TxtSetting.Focus();
             TxtSetting.ScrollToCaret();
 
-            var t = Task.Factory.StartNew(() =>
-            {
-                // UIスレッド側で処理を実行
-                Invoke(new Action(() =>
-                {
-                    RefreshList();
-                }));
-            });
+            RefreshList(0);
         }
 
-        /// <summary>
-        /// 設定内容変更時処理
-        /// </summary>
         private void TxtSetting_TextChanged(object sender, EventArgs e)
         {
-            // 非表示時は処理しない
-            if (!isShown) return;
-
-            // テキスト変更後、0.5秒経ったら画面をRefresh
-            if (currentCTokenSource != null)
-            {
-                currentCTokenSource.Cancel();
-            }
-
-            var cSource = new CancellationTokenSource();
-            currentCTokenSource = cSource;
-
-            var t = Task.Factory.StartNew(() =>
-            {
-                Thread.Sleep(500);
-
-                if (!cSource.Token.IsCancellationRequested)
-                {
-                    // UIスレッド側で処理を実行
-                    Invoke(new Action(() =>
-                    {
-                        RefreshList();
-                    }));
-                }
-
-            }, cSource.Token);
+            if (isShown) RefreshList(500);
         }
 
-        /// <summary>
-        /// プレビュー表示の更新
-        /// </summary>
-        protected virtual async void RefreshList()
+        protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            isShown = false;
+            currentCTokenSource?.Cancel();
+            base.OnFormClosed(e);
+        }
+
+        // 以前の検索をUIスレッド上で待たず、最後の編集に対応する結果だけを表示する。
+        private async void RefreshList(int delay)
+        {
+            currentCTokenSource?.Cancel();
             LstPreview.Items.Clear();
             LblSearching.Show();
-
-            if (currentCTokenSource != null)
+            using (var source = new CancellationTokenSource())
             {
-                currentCTokenSource.Cancel();
-            }
-            if (searchTask != null)
-            {
-                searchTask.Wait();
-            }
-
-            var baseDirPath = TxtBaseDirPath.Text;
-
-            // 設定オブジェクトを作成
-            var setting = new IgnoreSetting(baseDirPath);
-            var lines = TxtSetting.Text.Replace("\r", "").Split('\n');
-            foreach (var line in lines)
-            {
-                setting.AddPattern(line);
-            }
-
-            currentCTokenSource = new CancellationTokenSource();
-            searchTask = Task.Run<List<string>>(() =>
-            {
-                return SearchIgnoredFiles(setting, currentCTokenSource.Token);
-            });
-
-            var paths = await searchTask;
-
-            // キャンセルされていなければ、画面上にパスを設定
-            if (paths != null)
-            {
-                foreach (var path in paths)
+                currentCTokenSource = source;
+                try
                 {
-                    LstPreview.Items.Add(path);
+                    await Task.Delay(delay, source.Token);
+                    var lines = TxtSetting.Text.Replace("\r", "").Split('\n');
+                    var setting = IgnoreSetting.Load(baseDirPath, lines);
+                    var paths = await Task.Run(() => SearchIgnoredFiles(setting, source.Token), source.Token);
+                    if (source.IsCancellationRequested || paths == null) return;
+                    foreach (var path in paths) LstPreview.Items.Add(path);
+                }
+                catch (OperationCanceledException) when (source.IsCancellationRequested) { }
+                finally
+                {
+                    if (currentCTokenSource == source)
+                    {
+                        currentCTokenSource = null;
+                        if (isShown) LblSearching.Hide();
+                    }
                 }
             }
-
-            // 進捗表示を隠す
-            LblSearching.Hide();
         }
 
         /// <summary>
@@ -238,7 +189,7 @@ namespace InazumaSearch.Forms
             var paths = new List<string>();
             try
             {
-                Util.ApplyAllFiles(_app.Logger, TxtBaseDirPath.Text, (path) =>
+                Util.ApplyAllFiles(_app.Logger, baseDirPath, (path) =>
                 {
                     var fileAttrs = File.GetAttributes(path);
                     var isDirectory = fileAttrs.HasFlag(System.IO.FileAttributes.Directory);
