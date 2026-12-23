@@ -292,17 +292,74 @@ namespace InazumaSearch.Groonga
                 LogDiagnostic("Groonga stderr received (content omitted)");
         }
 
+        // Groonga の本体、設定、オブジェクト、索引チャンクと分割ファイルに限定する。
+        private static readonly Regex DatabaseFileName = new Regex(
+            @"\A" + Regex.Escape(DB_NAME) + @"(?:\.(?:conf|options|[0-9a-f]{7}(?:\.c)?))?(?:\.[0-9a-f]{3})?\z",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        // .conf や数字だけの拡張子は利用者のファイルにもあり得る。分割ファイルは直前の
+        // 部分と本体が揃っている場合に限り、本体の Groonga ヘッダーで判定する。
+        private static bool IsDatabaseFile(string path)
+        {
+            var name = Path.GetFileName(path);
+            var ext = Path.GetExtension(name);
+            if (ext.Length == 4)
+            {
+                int part = Convert.ToInt32(ext.Substring(1), 16);
+                if (part == 0) return false;
+                var parent = path.Substring(0, path.Length - ext.Length);
+                var previous = part == 1 ? parent : parent + "." + (part - 1).ToString("X3");
+                if (!System.IO.File.Exists(previous)) return false;
+                // Groonga の 1 GiB 分割以外では、ダブル配列辞書の先頭にファイルサイズが入る。
+                if (new System.IO.FileInfo(previous).Length < (1L << 30))
+                {
+                    using (var reader = new System.IO.BinaryReader(System.IO.File.OpenRead(path)))
+                    {
+                        if (reader.BaseStream.Length < sizeof(long) || reader.ReadInt64() != reader.BaseStream.Length)
+                            return false;
+                    }
+                }
+                path = parent;
+            }
+            if (!System.IO.File.Exists(path)) return false;
+            using (var stream = System.IO.File.OpenRead(path))
+            {
+                var header = new byte[11];
+                return stream.Read(header, 0, header.Length) == header.Length &&
+                    Encoding.ASCII.GetString(header) == "GROONGA:IO:";
+            }
+        }
+
+        internal void ClearDatabaseFiles()
+        {
+            lock (Locker)
+            {
+                if (Booting || RecoveryRequired) throw new InvalidOperationException("データベースを初期化できません。");
+                if (!System.IO.File.Exists(DBPath)) return;
+                // Shutdown 後に他プロセスが開いた場合も破棄しない。中断時は確認ファイルを残す。
+                AcquireGuard();
+                var files = GetDBFiles();
+                if (!files.Any(p => string.Equals(Path.GetFileName(p), DB_NAME, StringComparison.OrdinalIgnoreCase)))
+                    throw new System.IO.InvalidDataException("データベースの形式を確認できません。");
+                foreach (var path in files.Where(p => !string.Equals(Path.GetFileName(p), DB_NAME, StringComparison.OrdinalIgnoreCase)))
+                    System.IO.File.Delete(path);
+                System.IO.File.Delete(DBPath);
+                System.IO.File.Delete(guardPath);
+                guardPath = null;
+            }
+        }
+
         /// <summary>
         /// データベースファイルの一覧を取得
         /// </summary>
         /// <returns></returns>
         public virtual List<string> GetDBFiles()
         {
-            if (Directory.Exists(DBDirPath))
+            if (System.IO.Directory.Exists(DBDirPath))
             {
-                return Directory.GetFiles(DBDirPath)
-                                .Where(p => Path.GetFileName(p).StartsWith(DB_NAME))
-                                .ToList();
+                var paths = System.IO.Directory.GetFiles(DBDirPath).Where(p => DatabaseFileName.IsMatch(Path.GetFileName(p)));
+                // 起動中はサイズ表示のみ。初期化・移動の前には停止済みのファイルを確認する。
+                return (Booting ? paths : paths.Where(IsDatabaseFile)).ToList();
             }
             else
             {

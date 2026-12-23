@@ -245,5 +245,20 @@ namespace InazumaSearchUnitTest
                 Booting = false;
             }
         }
+
+        [TestMethod]
+        public void ResetPreservesUnrelatedFiles()
+        {
+            _manager.Shutdown();
+            var keep = new[] { "personal.txt", Manager.DB_NAME + ".bak", Manager.DB_NAME + ".0000100.txt",
+                Manager.DB_NAME + ".1234567", Manager.DB_NAME + ".abc", Manager.DB_NAME + ".002" };
+            foreach (var name in keep) File.WriteAllText(Path.Combine(_directory, name), "keep");
+            _manager.ClearDatabaseFiles();
+            Assert.IsFalse(File.Exists(_manager.DBPath));
+            foreach (var name in keep) Assert.AreEqual("keep", File.ReadAllText(Path.Combine(_directory, name)));
+            Assert.AreEqual(keep.Length - 1, Directory.GetFiles(_directory, Manager.DB_NAME + "*").Length);
+            _manager.Boot();
+            _manager.CreateSchemaV1();
+        }
     }
 }

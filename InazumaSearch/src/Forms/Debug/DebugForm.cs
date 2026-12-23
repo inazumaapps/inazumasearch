@@ -37,25 +37,7 @@ namespace InazumaSearch.Forms
 
         public void CleanDBFiles()
         {
-            if (!Directory.Exists(Application.GM.DBDirPath))
-            {
-                Directory.CreateDirectory(Application.GM.DBDirPath);
-            }
-
-            if (File.Exists(Application.GM.DBPath))
-            {
-                foreach (var path in Directory.GetFiles(Application.GM.DBDirPath))
-                {
-                    if (Directory.Exists(path))
-                    {
-                        Directory.Delete(path, true);
-                    }
-                    else
-                    {
-                        File.Delete(path);
-                    }
-                }
-            }
+            Application.GM.ClearDatabaseFiles();
         }
 
         private void TxtIconFilePath_TextChanged(object sender, EventArgs e)
