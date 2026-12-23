@@ -22,6 +22,8 @@ namespace InazumaSearch.Core
 
         public class TargetFolder
         {
+            // 画面表示後に同じパスが再登録された場合も区別する。設定ファイルには保存しない。
+            internal string Revision { get; } = Guid.NewGuid().ToString("N");
             public virtual string Type { get; set; }
             public virtual string Path { get; set; }
             public virtual string Label { get; set; }
@@ -71,7 +73,15 @@ namespace InazumaSearch.Core
                 SettingFilePath = filePath;
             }
 
-            public void Save()
+            private readonly object saveLock = new object();
+            private readonly object FolderLock = new object();
+
+            public virtual void Save()
+            {
+                lock (saveLock) SaveCore();
+            }
+
+            private void SaveCore()
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(SettingFilePath));
                 File.WriteAllText(SettingFilePath, JsonConvert.SerializeObject(PlainData));
@@ -147,8 +157,76 @@ namespace InazumaSearch.Core
             /// </summary>
             public void SaveTargetFolders(List<TargetFolder> folders)
             {
-                PlainData.TargetFolders = folders;
-                Save();
+                lock (saveLock)
+                {
+                    var previous = TargetFolders;
+                    PlainData.TargetFolders = folders;
+                    try { Save(); }
+                    catch
+                    {
+                        PlainData.TargetFolders = previous;
+                        throw;
+                    }
+                }
+            }
+
+            internal static string FolderKey(string path)
+            {
+                if (string.IsNullOrWhiteSpace(path)) return null;
+                var key = path.Replace('/', '\\').TrimEnd('\\');
+                // ドライブ相対パス C: とルート C:\ を区別する。
+                return key.Length == 2 && key[1] == ':' && path.Length > 2 ? key + "\\" : key;
+            }
+
+            internal bool TryAddFolder(TargetFolder folder)
+            {
+                lock (FolderLock)
+                {
+                    var key = FolderKey(folder.Path);
+                    if (string.IsNullOrEmpty(key) || TargetFolders.Any(f =>
+                        string.Equals(FolderKey(f.Path), key, StringComparison.OrdinalIgnoreCase))) return false;
+                    SaveTargetFolders(new List<TargetFolder>(TargetFolders) { folder });
+                    return true;
+                }
+            }
+
+            internal TargetFolder FindFolder(string path, string revision)
+            {
+                var key = FolderKey(path);
+                if (string.IsNullOrEmpty(key)) return null;
+                return TargetFolders.FirstOrDefault(f => f.Revision == revision &&
+                    string.Equals(FolderKey(f.Path), key, StringComparison.OrdinalIgnoreCase));
+            }
+
+            internal bool TryDeleteFolder(string path, string revision)
+            {
+                lock (FolderLock)
+                {
+                    var target = FindFolder(path, revision);
+                    if (target == null) return false;
+                    var folders = new List<TargetFolder>(TargetFolders);
+                    folders.Remove(target);
+                    SaveTargetFolders(folders);
+                    return true;
+                }
+            }
+
+            internal string ChangeLabel(string path, string revision, string label, Func<Action> prepareUpdate)
+            {
+                lock (FolderLock)
+                {
+                    var target = FindFolder(path, revision);
+                    if (target == null) return null;
+                    var updateDocuments = prepareUpdate();
+                    var replacement = new TargetFolder { Path = target.Path, Type = target.Type,
+                        Label = label, IgnoreSettingLines = target.IgnoreSettingLines };
+                    var folders = new List<TargetFolder>(TargetFolders);
+                    folders[folders.IndexOf(target)] = replacement;
+                    SaveTargetFolders(folders);
+                    // DB反映が不明な場合も保存した設定を正とし、再送しない。
+                    updateDocuments();
+                    return replacement.Revision;
+                }
             }
 
             /// <summary>

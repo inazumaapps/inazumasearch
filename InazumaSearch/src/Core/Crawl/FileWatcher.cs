@@ -17,7 +17,34 @@ namespace InazumaSearch.Core.Crawl
         /// <summary>
         /// ファイルシステムの変更イベントキュー
         /// </summary>
-        public virtual IList<FileSystemEvent> EventQueue { get; set; } = new List<FileSystemEvent>();
+        private List<FileSystemEvent> events = new List<FileSystemEvent>();
+        private readonly object eventLock = new object();
+
+        internal IList<FileSystemEvent> EventQueue
+        {
+            get { lock (eventLock) return events.ToArray(); }
+        }
+
+        internal void Enqueue(FileSystemEvent first, FileSystemEvent second = null)
+        {
+            lock (eventLock)
+            {
+                events.Add(first);
+                if (second != null) events.Add(second);
+            }
+        }
+
+        // 消費側は切り離した分だけを処理する。名前変更のペアは分割しない。
+        internal List<FileSystemEvent> TakeEvents()
+        {
+            lock (eventLock)
+            {
+                if (events.Count == 0) return null;
+                var batch = events;
+                events = new List<FileSystemEvent>();
+                return batch;
+            }
+        }
 
         private readonly object watcherLock = new object();
 
@@ -133,7 +160,7 @@ namespace InazumaSearch.Core.Crawl
         {
             logger.Trace("[FileWatcher] Deleted - {0}", e.FullPath);
             var targetType = (Directory.Exists(e.FullPath) ? FileSystemEventTargetType.FOLDER : FileSystemEventTargetType.FILE);
-            EventQueue.Add(new FileSystemEvent() { Type = FileSystemEventType.DELETE, Path = e.FullPath, TargetType = targetType });
+            Enqueue(new FileSystemEvent() { Type = FileSystemEventType.DELETE, Path = e.FullPath, TargetType = targetType });
         }
 
         private void Watcher_Renamed(object sender, System.IO.RenamedEventArgs e)
@@ -155,22 +182,22 @@ namespace InazumaSearch.Core.Crawl
             var newPath = Path.Combine(watcher.Path, e.Name);
             logger.Trace("[FileWatcher] Renamed - {0} -> {1}", oldPath, newPath);
             var targetType = (Directory.Exists(newPath) ? FileSystemEventTargetType.FOLDER : FileSystemEventTargetType.FILE);
-            EventQueue.Add(new FileSystemEvent() { Type = FileSystemEventType.DELETE, Path = oldPath, TargetType = targetType });
-            EventQueue.Add(new FileSystemEvent() { Type = FileSystemEventType.UPDATE, Path = newPath, TargetType = targetType });
+            Enqueue(new FileSystemEvent() { Type = FileSystemEventType.DELETE, Path = oldPath, TargetType = targetType },
+                new FileSystemEvent() { Type = FileSystemEventType.UPDATE, Path = newPath, TargetType = targetType });
         }
 
         private void Watcher_Changed(object sender, System.IO.FileSystemEventArgs e)
         {
             logger.Trace("[FileWatcher] Changed - {0}", e.FullPath);
             var targetType = (Directory.Exists(e.FullPath) ? FileSystemEventTargetType.FOLDER : FileSystemEventTargetType.FILE);
-            EventQueue.Add(new FileSystemEvent() { Type = FileSystemEventType.UPDATE, Path = e.FullPath, TargetType = targetType });
+            Enqueue(new FileSystemEvent() { Type = FileSystemEventType.UPDATE, Path = e.FullPath, TargetType = targetType });
         }
 
         private void Watcher_Created(object sender, System.IO.FileSystemEventArgs e)
         {
             logger.Trace("[FileWatcher] Created - {0}", e.FullPath);
             var targetType = (Directory.Exists(e.FullPath) ? FileSystemEventTargetType.FOLDER : FileSystemEventTargetType.FILE);
-            EventQueue.Add(new FileSystemEvent() { Type = FileSystemEventType.UPDATE, Path = e.FullPath, TargetType = targetType });
+            Enqueue(new FileSystemEvent() { Type = FileSystemEventType.UPDATE, Path = e.FullPath, TargetType = targetType });
         }
 
         private void Watcher_Error(object sender, System.IO.ErrorEventArgs e)

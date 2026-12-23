@@ -162,7 +162,7 @@ namespace InazumaSearch.Forms
                     var dialog = new SearchFolderSelectDialog(App, inputFolderPath);
                     var res = dialog.ShowDialog(owner);
 
-                    if (res == DialogResult.OK)
+                    if (res == DialogResult.OK && !string.IsNullOrWhiteSpace(dialog.SelectedFolderPath))
                     {
                         owner.SetSelectedFolderPath(dialog.SelectedFolderPath);
                     }
@@ -179,13 +179,18 @@ namespace InazumaSearch.Forms
                 , string selectedFolderLabel = null
             )
             {
+                if (!SearchEngine.Condition.IsValidQuery(queryObject))
+                {
+                    ShowErrorMessage("検索条件を入力してから絞り込んでください。");
+                    return;
+                }
                 var cond = new Core.SearchEngine.Condition(queryObject, selectedFormat, selectedFolderLabel);
                 OwnerForm.InvokeOnUIThread((owner) =>
                 {
                     var dialog = new SearchFolderSelectDialog(App, cond);
                     var res = dialog.ShowDialog(owner);
 
-                    if (res == DialogResult.OK)
+                    if (res == DialogResult.OK && !string.IsNullOrWhiteSpace(dialog.SelectedFolderPath))
                     {
                         owner.FolderDrilldown(dialog.SelectedFolderPath);
                     }
@@ -221,18 +226,17 @@ namespace InazumaSearch.Forms
             {
                 return App.ExecuteInExceptionCatcher(() =>
                 {
-                    var folders = App.UserSettings.TargetFolders;
-
-                    // 同じフォルダパスが登録されていればエラー
-                    if (folders.Any(f => f.Path == path))
+                    if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
                     {
-                        ShowErrorMessage("すでに登録済みのフォルダです。");
+                        ShowErrorMessage("アクセスできるフォルダを指定してください。");
                         return null;
                     }
-
-                    // 同じフォルダパスが存在しなければ追加
-                    folders.Add(new UserSetting.TargetFolder() { Path = path, Type = UserSetting.TargetFolderType.DocumentFile });
-                    App.UserSettings.SaveTargetFolders(folders);
+                    var folder = new UserSetting.TargetFolder { Path = path, Type = UserSetting.TargetFolderType.DocumentFile };
+                    if (!App.UserSettings.TryAddFolder(folder))
+                    {
+                        ShowErrorMessage("フォルダが未指定か、すでに登録済みです。");
+                        return null;
+                    }
 
                     // 常駐クロール実行中であれば再起動
                     App.RestartAlwaysCrawlIfRunning(OwnerForm);
@@ -243,7 +247,7 @@ namespace InazumaSearch.Forms
                     {
                         ShowErrorMessage("フォルダは追加しましたが、文書数を取得できません。" + ex.Guidance);
                     }
-                    return JsonConvert.SerializeObject(new { fileCount, pathHash = Util.HexDigest(App.HashProvider, path) });
+                    return JsonConvert.SerializeObject(new { fileCount, folder.Revision, pathHash = Util.HexDigest(App.HashProvider, path) });
                 });
 
             }
@@ -251,17 +255,13 @@ namespace InazumaSearch.Forms
             /// <summary>
             /// 検索対象フォルダを削除する
             /// </summary>
-            public void DeleteTargetDirectory(string path)
+            public bool DeleteTargetDirectory(string path, string revision)
             {
-                App.ExecuteInExceptionCatcher(() =>
+                return App.ExecuteInExceptionCatcher<bool>(() =>
                 {
-
-                    var folders = App.UserSettings.TargetFolders;
-                    folders.Remove(folders.First(f => f.Path == path));
-                    App.UserSettings.SaveTargetFolders(folders);
-
-                    // 常駐クロール実行中であれば再起動
+                    if (!App.UserSettings.TryDeleteFolder(path, revision)) return false;
                     App.RestartAlwaysCrawlIfRunning(OwnerForm);
+                    return true;
                 });
             }
 
@@ -271,14 +271,18 @@ namespace InazumaSearch.Forms
                 OwnerForm.InvokeOnUIThread((form) =>
                 {
                     // 登録された対象フォルダのリストを取得し、パスが長い順に並べておく
-                    var folders = App.UserSettings.TargetFolders.OrderByDescending(folder => folder.Path.Length);
+                    var folders = App.UserSettings.TargetFolders.OrderByDescending(item => item.Path.Length);
 
                     // クリックしたファイルについて、どの対象フォルダに存在するかを特定（最もパスが長い＝階層が深いものを優先）
-                    var dirPath = Path.GetDirectoryName(path);
-                    var baseDirPath = folders.First(folder => dirPath.ToLower().StartsWith(folder.Path.ToLower())).Path;
-
-                    // 無視設定ダイアログを開く
-                    var relPath = path.Substring(baseDirPath.Length + 1);
+                    var folder = folders.FirstOrDefault(item => path.StartsWith(
+                        item.Path.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase));
+                    if (folder == null)
+                    {
+                        Util.ShowErrorMessage(form, "対象フォルダが登録されていません。設定を確認してください。");
+                        return;
+                    }
+                    var baseDirPath = folder.Path;
+                    var relPath = path.Substring(baseDirPath.TrimEnd('\\').Length + 1);
                     var defaultPattern = (relPath.Contains(@"\") ? relPath : $@"\{relPath}");
                     var dialog = new IgnoreEditForm(IgnoreEditForm.EditMode.APPEND, baseDirPath, defaultPattern, App);
                     var res = dialog.ShowDialog(form);
@@ -317,22 +321,34 @@ namespace InazumaSearch.Forms
 
             }
 
-            public void UpdateFolderLabel(string path, string label)
+            public string UpdateFolderLabel(string path, string label, string revision)
             {
-                // 既存データのラベル値を更新
-                OwnerForm.InvokeOnUIThread((f) =>
+                if (App.UserSettings.FindFolder(path, revision) == null) return null;
+                string result = null;
+                OwnerForm.InvokeOnUIThread(f =>
                 {
-                    // クロール中の場合は停止してから処理
+                    if (App.Crawler.ManualCrawlIsRunning || App.SymbolIndexMigrationIsRunning ||
+                        Core.Application.BootingBrowserForms.Any(form => ReferenceEquals(form.App, App) && form.manualCrawlStarting))
+                    {
+                        Util.ShowErrorMessage(f, "クロールや索引の更新が完了してからラベルを変更してください。");
+                        return;
+                    }
+                    string error = null;
                     App.InvokeWithProgressFormWithoutAlwaysCrawl(f, "DBのラベル情報を更新中...", () =>
                     {
-                        var folders = App.UserSettings.TargetFolders;
-                        var folder = folders.First(f2 => f2.Path == path);
-                        folder.Label = label;
-
-                        App.UserSettings.Save();
-                        App.UpdateDocumentFolderLabels();
+                        try
+                        {
+                            App.GM.EnsureAvailable();
+                            result = App.UserSettings.ChangeLabel(path, revision, label, App.PrepareDocumentFolderLabels);
+                        }
+                        catch (GroongaFailure ex) when (ex.IsExpected)
+                        {
+                            error = "文書へのラベル反映を確認できません。設定と検索結果を確認してください。" + ex.Guidance;
+                        }
                     });
+                    if (error != null) Util.ShowErrorMessage(f, error);
                 });
+                return result;
             }
         }
 
@@ -416,7 +432,7 @@ namespace InazumaSearch.Forms
                         excludingFlags[folder.Path] = (App.UserSettings.LastExcludingDirPaths != null && App.UserSettings.LastExcludingDirPaths.Contains(folder.Path));
                     }
 
-                    return JsonConvert.SerializeObject(new { targetDirectories, pathHashes, fileCounts, ignoreSettingCounts, excludingFlags, errorMessage });
+                    return JsonConvert.SerializeObject(new { targetDirectories, revisions = targetDirectories.Select(d => d.Revision), pathHashes, fileCounts, ignoreSettingCounts, excludingFlags, errorMessage });
                 });
             }
 
@@ -602,8 +618,14 @@ namespace InazumaSearch.Forms
                         return null;
                     }
 
+                    if (!SearchEngine.Condition.IsValidQuery(queryObject))
+                    {
+                        if (!ignoreError) ReportFailure("検索キーワード、ファイル名、本文のいずれかを入力してください。");
+                        return null;
+                    }
+
                     // 再試行は読み取り専用のSelect内で行う。学習は一度だけ送る。
-                    if (learning && !App.GM.RecoveryRequired)
+                    if (learning && queryObject["keyword"] != null && !App.GM.RecoveryRequired)
                     {
                         try
                         {
@@ -859,11 +881,19 @@ namespace InazumaSearch.Forms
                 Application = app;
             }
 
+            private static string ResultPath(IContextMenuParams parameters)
+            {
+                Uri url;
+                if (!parameters.TypeFlags.HasFlag(ContextMenuType.Link) ||
+                    !Uri.TryCreate(parameters.LinkUrl, UriKind.Absolute, out url) ||
+                    !url.Fragment.StartsWith("#FILE:", StringComparison.Ordinal)) return null;
+                return Uri.UnescapeDataString(url.Fragment.Substring(6));
+            }
+
             void IContextMenuHandler.OnBeforeContextMenu(IWebBrowser browserControl, IBrowser browser, IFrame frame, IContextMenuParams parameters, IMenuModel model)
             {
                 model.Clear();
-                if (parameters.TypeFlags.HasFlag(ContextMenuType.Link)
-                    && new Uri(parameters.LinkUrl).Fragment.StartsWith("#FILE:"))
+                if (!string.IsNullOrWhiteSpace(ResultPath(parameters)))
                 {
                     model.AddItem((CefMenuCommand)OpenFile, "開く");
                     model.AddSeparator();
@@ -902,13 +932,7 @@ namespace InazumaSearch.Forms
             {
                 return Application.ExecuteInExceptionCatcher<bool>(() =>
                 {
-                    string filePath = null;
-                    if (parameters.TypeFlags.HasFlag(ContextMenuType.Link)
-                        && new Uri(parameters.LinkUrl).Fragment.StartsWith("#FILE:"))
-                    {
-                        filePath = Uri.UnescapeDataString(new Uri(parameters.LinkUrl).Fragment.Replace("#FILE:", ""));
-                    }
-
+                    var filePath = ResultPath(parameters);
                     switch ((int)commandId)
                     {
                         case ShowDevTools:
@@ -918,12 +942,12 @@ namespace InazumaSearch.Forms
                             break;
 
                         case OpenFile:
-                            OwnerForm.OpenFileByResultSelect(filePath);
-                            break;
+                            OwnerForm.InvokeOnUIThread(f => f.OpenFileByResultSelect(filePath));
+                            return true;
 
                         case OpenFolder:
-                            Process.Start(Path.GetDirectoryName(filePath));
-                            break;
+                            OwnerForm.InvokeOnUIThread(f => f.OpenFolder(filePath, false));
+                            return true;
                     }
 
                     if ((int)commandId == ShowDevTools)
@@ -960,14 +984,6 @@ namespace InazumaSearch.Forms
 
                     }
 
-                    if ((int)commandId == OpenFile)
-                    {
-                    }
-                    if ((int)commandId == OpenFolder)
-                    {
-
-                    }
-
                     return false;
                 });
             }
@@ -994,12 +1010,19 @@ namespace InazumaSearch.Forms
 
         protected virtual void SetSelectedFolderPath(string path)
         {
-            TryEvaluateJavaScriptAsync($"$('#ADVSEARCH-FOLDER-PATH').val('{path.Replace("\\", "\\\\")}'); M.updateTextFields();");
+            var value = FolderArgument(path);
+            if (value != null) TryEvaluateJavaScriptAsync($"$('#ADVSEARCH-FOLDER-PATH').val({value}); M.updateTextFields();");
+        }
+
+        internal static string FolderArgument(string path)
+        {
+            return string.IsNullOrWhiteSpace(path) ? null : JsonConvert.SerializeObject(path);
         }
 
         protected virtual void FolderDrilldown(string path)
         {
-            TryEvaluateJavaScriptAsync($"folderDrilldown('{path.Replace("\\", "\\\\")}');");
+            var value = FolderArgument(path);
+            if (value != null) TryEvaluateJavaScriptAsync($"folderDrilldown({value});");
         }
 
         protected virtual void CrawlStart(IEnumerable<string> targetDirPaths = null)
@@ -1130,7 +1153,7 @@ namespace InazumaSearch.Forms
         /// </summary>
         public virtual void OpenFileByResultSelect(string path)
         {
-            if (!File.Exists(path))
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
             {
                 Util.ShowErrorMessage(this,
                     "ファイルが存在しません。\n前回のクロール後に、移動または削除された可能性があるため、再度クロールを実行してください。"
@@ -1173,16 +1196,37 @@ namespace InazumaSearch.Forms
             }
         }
 
-        public void OpenFolder(string path)
+        public void OpenFolder(string path, bool selectFile = true)
         {
-            if (!File.Exists(path))
+            var error = TryOpenFolder(path, selectFile, dir => Directory.Exists(dir), file => File.Exists(file),
+                dir => Process.Start(dir), file => Process.Start("explorer.exe", $"/select,\"{file}\""));
+            if (error != null) Util.ShowErrorMessage(this, error);
+        }
+
+        internal static string TryOpenFolder(string path, bool selectFile, Func<string, bool> directoryExists,
+            Func<string, bool> fileExists, Action<string> open, Action<string> select)
+        {
+            const string unavailable = "フォルダを開けません。移動や削除、アクセス権、ネットワーク接続を確認してください。";
+            try
             {
-                Util.ShowErrorMessage(this,
-                    "ファイルが存在しません。\n前回のクロール後に、移動または削除された可能性があるため、再度クロールを実行してください。"
-                );
-                return;
+                if (string.IsNullOrWhiteSpace(path) || path.IndexOfAny(new[] { '\0', '"' }) >= 0 ||
+                    !Path.IsPathRooted(path)) return unavailable;
+                var parent = Path.GetDirectoryName(path);
+                if (string.IsNullOrWhiteSpace(parent) || !directoryExists(parent)) return unavailable;
+                if (selectFile)
+                {
+                    if (!fileExists(path)) return "ファイルが見つかりません。移動や削除、アクセス権を確認してください。";
+                    select(path);
+                }
+                else open(parent);
+                return null;
             }
-            Process.Start("explorer.exe", $"/select,\"{path}\"");
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception || ex is System.IO.IOException ||
+                ex is UnauthorizedAccessException || ex is System.Security.SecurityException ||
+                ex is ArgumentException || ex is NotSupportedException || ex is InvalidOperationException)
+            {
+                return unavailable + "\n" + ex.Message;
+            }
         }
 
         public virtual void InvokeOnUIThread(Action<BrowserForm> act)

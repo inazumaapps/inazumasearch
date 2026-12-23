@@ -26,6 +26,16 @@ namespace InazumaSearch.Groonga
             if (!Booting) throw new GroongaFailure(FailureKind.Stopped);
         }
 
+        internal void RejectDocumentList()
+        {
+            lock (Locker)
+            {
+                var failure = new GroongaFailure(FailureKind.InvalidDocuments);
+                RecordFailure(failure, "select", true);
+                throw failure;
+            }
+        }
+
         private void RecordFailure(GroongaFailure failure, string command, bool stop, int attempt = 1)
         {
             var error = failure as GroongaCommandError;

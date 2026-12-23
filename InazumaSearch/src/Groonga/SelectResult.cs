@@ -51,6 +51,14 @@ namespace InazumaSearch.Groonga
                 }
             }
 
+            internal bool TryGetDocumentIdentity(out long id, out string key)
+            {
+                object value;
+                id = ValueMap.TryGetValue(VColumn.ID, out value) && value is long ? (long)value : 0;
+                key = ValueMap.TryGetValue(VColumn.KEY, out value) ? value as string : null;
+                return id > 0 && !string.IsNullOrEmpty(key);
+            }
+
             public long Id { get { return (long)ValueMap[Groonga.VColumn.ID]; } }
             public object Key { get { return ValueMap[Groonga.VColumn.KEY]; } }
             public long NSubRecs { get { return (long)ValueMap[Groonga.VColumn.NSUBRECS]; } }

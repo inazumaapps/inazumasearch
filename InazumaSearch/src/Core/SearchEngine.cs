@@ -58,6 +58,19 @@ namespace InazumaSearch.Core
             /// </summary>
             public string SelectedFolderLabel { get; set; }
 
+            internal static bool IsValidQuery(IDictionary<string, object> query)
+            {
+                if (query == null) return false;
+                foreach (var key in new[] { "keyword", "folderPath", "fileName", "excludingFileName", "body", "updated" })
+                {
+                    object value;
+                    if (!query.TryGetValue(key, out value) || (value != null && !(value is string))) return false;
+                }
+                return !string.IsNullOrWhiteSpace((string)query["keyword"]) ||
+                    !string.IsNullOrWhiteSpace((string)query["fileName"]) ||
+                    !string.IsNullOrWhiteSpace((string)query["body"]);
+            }
+
             /// <summary>
             /// コンストラクタ（JavaScript側から検索処理を呼び出す場合向け）
             /// </summary>
@@ -70,6 +83,7 @@ namespace InazumaSearch.Core
                 , string selectedFolderLabel = null
             )
             {
+                if (!IsValidQuery(queryObject)) throw new ArgumentException("検索条件が不正です。", nameof(queryObject));
                 Keyword = (string)queryObject["keyword"];
                 FolderPath = (string)queryObject["folderPath"];
                 FileName = (string)queryObject["fileName"];

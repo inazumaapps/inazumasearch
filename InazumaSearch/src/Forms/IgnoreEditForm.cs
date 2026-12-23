@@ -31,6 +31,7 @@ namespace InazumaSearch.Forms
         private readonly string defaultPattern;
         private readonly InazumaSearch.Core.Application _app;
 
+        private UserSetting.TargetFolder originalFolder;
         private bool isShown = false;
 
         /// <summary>
@@ -50,6 +51,14 @@ namespace InazumaSearch.Forms
         /// </summary>
         private void IgnoreEditForm_Load(object sender, EventArgs e)
         {
+            originalFolder = _app.UserSettings.TargetFolders.FirstOrDefault(f => f.Path == baseDirPath);
+            if (originalFolder == null)
+            {
+                Util.ShowErrorMessage(this, "対象フォルダが登録されていません。設定を確認してください。");
+                DialogResult = DialogResult.Cancel;
+                Close();
+                return;
+            }
             // モードに応じた初期値を設定
             switch (editMode)
             {
@@ -60,11 +69,7 @@ namespace InazumaSearch.Forms
 
                 case EditMode.UPDATE:
                     Text = "無視設定の編集";
-                    var setting = _app.UserSettings.TargetFolders.First(f => f.Path == baseDirPath);
-                    if (setting != null)
-                    {
-                        TxtSetting.Text = string.Join("\r\n", setting.IgnoreSettingLines.Concat(new[] { defaultPattern }));
-                    }
+                    TxtSetting.Text = string.Join("\r\n", originalFolder.IgnoreSettingLines.Concat(new[] { defaultPattern }));
                     break;
             }
 
@@ -77,7 +82,14 @@ namespace InazumaSearch.Forms
         private void BtnSave_Click(object sender, EventArgs e)
         {
             // 無視設定を更新
-            var setting = _app.UserSettings.TargetFolders.First(f => f.Path == baseDirPath);
+            var setting = _app.UserSettings.FindFolder(baseDirPath, originalFolder.Revision);
+            if (setting == null)
+            {
+                Util.ShowErrorMessage(this, "対象フォルダが変更されました。設定を開き直してください。");
+                DialogResult = DialogResult.Cancel;
+                Close();
+                return;
+            }
             var inputLines = TxtSetting.Text.Replace("\r", "").Split('\n').Where(line => !string.IsNullOrWhiteSpace(line));
 
             switch (editMode)
