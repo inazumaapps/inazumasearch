@@ -533,97 +533,9 @@ namespace InazumaSearch.Core
             {
                 // テキストの拡張子として登録されている場合は、テキストファイルとして読み込み
                 Logger.Trace($"Extract as text file - {path}");
-                var body = "";
-
-                // ファイルサイズを取得
-                var fileSize = File.GetSize(path);
-
-                // 最大サイズを超える場合は登録不可
-                if (fileSize > UserSettings.TextFileMaxSizeByMB * 1024 * 1024)
+                using (var source = File.OpenRead(path))
                 {
-                    return new ExtractFileFailed
-                    {
-                        ErrorMessage = $"テキストファイルのサイズが、登録可能な最大サイズ（{UserSettings.TextFileMaxSizeByMB:#,0}MB）を超えています。　※最大サイズは詳細設定より変更可能です",
-                    };
-                }
-
-                // 10MBを超えるかどうかで処理を分岐
-                var bufferSize = 1024 * 1024 * 10;
-                if (fileSize == 0)
-                {
-                    // 空テキストの場合の特殊処理
-                    return new ExtractFileSuccess() { Body = string.Empty };
-                }
-                else if (fileSize > bufferSize)
-                {
-                    // 10MBを超える場合は、まず最初の10MB分からエンコーディングを判定
-                    CharCode charCode;
-                    using (var sourceStream = new System.IO.FileStream(path, System.IO.FileMode.Open, System.IO.FileAccess.Read))
-                    {
-                        var byteBuffer = new byte[bufferSize];
-                        int bytesRead;
-                        bytesRead = sourceStream.Read(byteBuffer, 0, byteBuffer.Length);
-                        {
-                            string _dummy;
-                            charCode = ReadJEnc.JP.GetEncoding(byteBuffer, bytesRead, out _dummy);
-                        }
-                    }
-
-                    // その後に3,000,000文字ずつ読み込む
-                    var readCharCount = 3000000; // 一度に読み込む文字数
-                    var builder = new StringBuilder();
-                    var enc = (charCode != null ? charCode.GetEncoding() : Encoding.UTF8); // エンコーディング。判別に失敗した場合はUTF-8と仮定する
-                    using (System.IO.StreamReader reader = new System.IO.StreamReader(path, enc))
-                    {
-                        var charBuffer = new char[readCharCount];
-                        int charRead;
-
-                        while ((charRead = reader.Read(charBuffer, 0, charBuffer.Length)) > 0)
-                        {
-                            builder.Append(charBuffer, 0, charRead);
-                        }
-                    }
-                    return new ExtractFileSuccess() { Body = builder.ToString().TrimEnd('\0') };
-                }
-                else
-                {
-                    // 10MB以下の場合は、すべてまとめて読み込む
-                    var bytes = File.ReadAllBytes(path);
-                    ReadJEnc.JP.GetEncoding(bytes, bytes.Length, out body);
-
-                    // UTF-16の末尾を壊さないよう、判定失敗時だけ末尾のNULを除いて再判定
-                    if (body == null && bytes.Length > 0 && bytes[bytes.Length - 1] == 0)
-                    {
-                        var length = bytes.Length;
-                        while (length > 0 && bytes[length - 1] == 0)
-                        {
-                            length--;
-                        }
-
-                        if (length == 0)
-                        {
-                            body = string.Empty;
-                        }
-                        else
-                        {
-                            ReadJEnc.JP.GetEncoding(bytes, length, out body);
-                        }
-                    }
-
-                    if (body == null)
-                    {
-                        // 判別できなかった場合
-                        return new ExtractFileFailed
-                        {
-                            ErrorMessage = $"テキストファイルの読み込みに失敗しました。Inazuma Searchが取り扱えないエンコーディングのテキストか、もしくはテキストファイルではない可能性があります。",
-                        };
-                    }
-                    else
-                    {
-                        return new ExtractFileSuccess() { Body = body.TrimEnd('\0') };
-                    }
-
-
+                    return ExtractText(source, UserSettings.TextFileMaxSizeByMB);
                 }
             }
             else
@@ -632,6 +544,87 @@ namespace InazumaSearch.Core
                 Logger.Trace($"Extract by xdoc2txt - {path}");
                 var body = XDoc2TxtApi.Extract(path, UserSettings.DocumentExtractTimeoutSecond);
                 return new ExtractFileSuccess() { Body = body };
+            }
+        }
+
+        internal static ExtractFileResult ExtractText(System.IO.Stream source, int maxSizeMB)
+        {
+            if (source.Length > maxSizeMB * 1024L * 1024)
+            {
+                return new ExtractFileFailed
+                {
+                    ErrorMessage = $"テキストファイルのサイズが、登録可能な最大サイズ（{maxSizeMB:#,0}MB）を超えています。　※最大サイズは詳細設定より変更可能です",
+                };
+            }
+            var body = source.Length == 0 ? string.Empty : ReadText(source);
+            if (body == null)
+            {
+                return new ExtractFileFailed
+                {
+                    ErrorMessage = "テキストファイルの読み込みに失敗しました。文字コードやファイルの内容を確認してください。",
+                };
+            }
+            return new ExtractFileSuccess { Body = body.TrimEnd('\0') };
+        }
+
+        private static string ReadText(System.IO.Stream source)
+        {
+            const int bufferSize = 10 * 1024 * 1024;
+            var buffer = new byte[(int)Math.Min(source.Length, bufferSize)];
+            int count = 0;
+            while (count < buffer.Length)
+            {
+                int n = source.Read(buffer, count, buffer.Length - count);
+                if (n == 0) throw new System.IO.EndOfStreamException();
+                count += n;
+            }
+
+            // UTF-32 LE と UTF-16 LE の共通の先頭 2 バイトだけでは判定しない。
+            var bom = CharCode.GetPreamble(buffer, count);
+            if (count == source.Length)
+            {
+                if (bom != null) return bom.GetString(buffer, count);
+
+                string body;
+                ReadJEnc.JP.GetEncoding(buffer, count, out body);
+                if (body == null && count > 0 && buffer[count - 1] == 0)
+                {
+                    while (count > 0 && buffer[count - 1] == 0) count--;
+                    if (count == 0) return string.Empty;
+                    ReadJEnc.JP.GetEncoding(buffer, count, out body);
+                }
+                return body;
+            }
+
+            if (bom != null)
+            {
+                // StreamReader は末尾の未完の文字を捨てる場合がある。EOF で必ずデコーダーをフラッシュする。
+                var encoding = bom.GetEncoding();
+                var decoder = encoding.GetDecoder();
+                source.Position = encoding.GetPreamble().Length;
+                var chars = new char[encoding.GetMaxCharCount(65536)];
+                var result = new StringBuilder();
+                try
+                {
+                    do
+                    {
+                        count = source.Read(buffer, 0, 65536);
+                        result.Append(chars, 0, decoder.GetChars(buffer, 0, count, chars, 0, count == 0));
+                    } while (count != 0);
+                    return result.ToString();
+                }
+                catch (DecoderFallbackException)
+                {
+                    return null;
+                }
+            }
+
+            string sample;
+            var guess = ReadJEnc.JP.GetEncoding(buffer, count, out sample);
+            source.Position = 0;
+            using (var reader = new System.IO.StreamReader(source, guess == null ? Encoding.UTF8 : guess.GetEncoding(), false, 4096, leaveOpen: true))
+            {
+                return reader.ReadToEnd();
             }
         }
 

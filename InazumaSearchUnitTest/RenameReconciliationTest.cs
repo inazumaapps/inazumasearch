@@ -37,6 +37,13 @@ namespace InazumaSearchUnitTest
                 ThumbnailDirPath = directory;
             }
 
+            internal bool RejectText;
+            public override ExtractFileResult ExtractFile(string path, IEnumerable<string> textExtNames)
+            {
+                if (RejectText) return new ExtractFileFailed { ErrorMessage = "文字コード判定失敗" };
+                return base.ExtractFile(path, textExtNames);
+            }
+
             public override string ThumbnailDirPath { get; }
             public override List<string> GetExtractableExtNames() => new List<string> { "txt" };
         }
@@ -263,15 +270,46 @@ namespace InazumaSearchUnitTest
             // 未登録のファイルと登録済みのファイルの削除通知を処理
             File.Delete(doc);
             var watcher = ((TestCrawler)app.Crawler).Watcher;
+            var temp = At("missing.tmp");
+            File.WriteAllText(temp, "scratch");
+            File.Delete(temp);
             watcher.Enqueue(new FileSystemEvent { Type = FileSystemEventType.DELETE,
-                TargetType = FileSystemEventTargetType.FILE, Path = At("missing.txt") });
-            watcher.Enqueue(new FileSystemEvent { Type = FileSystemEventType.DELETE,
+                TargetType = FileSystemEventTargetType.FILE, Path = temp },
+                new FileSystemEvent { Type = FileSystemEventType.DELETE,
                 TargetType = FileSystemEventTargetType.FILE, Path = doc });
             WaitForIdle(1);
 
             // DB を止めずに登録済みの文書だけを削除したことを確認
             Assert.IsFalse(db.RecoveryRequired);
             AssertKeys();
+
+            File.WriteAllText(doc, "raspberry");
+            watcher.Enqueue(new FileSystemEvent { Type = FileSystemEventType.UPDATE,
+                TargetType = FileSystemEventTargetType.FILE, Path = doc });
+            WaitForIdle(1);
+            AssertHit("raspberry", doc);
+
+            // 同じパスへの再作成後に遅れて届いた削除通知では消さない。
+            File.Delete(doc);
+            File.WriteAllText(doc, "raspberry");
+            watcher.Enqueue(new FileSystemEvent { Type = FileSystemEventType.DELETE,
+                TargetType = FileSystemEventTargetType.FILE, Path = doc });
+            WaitForIdle(1);
+            AssertHit("raspberry", doc);
+        }
+
+        [TestMethod]
+        public async System.Threading.Tasks.Task ManualCrawlRetriesUnregisteredUtf16AndSkipsUnchangedRecord()
+        {
+            var doc = At("memo.txt");
+            File.WriteAllText(doc, "日本語 apricot", System.Text.Encoding.Unicode);
+            app.RejectText = true;
+            Assert.AreEqual(1, (await app.Crawler.RunFullCrawlAsync(new[] { root })).UpdateFailed);
+            AssertKeys();
+            app.RejectText = false;
+            Assert.AreEqual(1, (await app.Crawler.RunFullCrawlAsync(new[] { root })).Updated);
+            AssertHit("apricot", doc);
+            Assert.AreEqual(1, (await app.Crawler.RunFullCrawlAsync(new[] { root })).Skipped);
         }
 
         [TestMethod]

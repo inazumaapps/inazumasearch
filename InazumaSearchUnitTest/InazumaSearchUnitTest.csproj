@@ -84,6 +84,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="IgnoreTest.cs" />
+    <Compile Include="TextExtractionTest.cs" />
     <Compile Include="CrawlReliabilityTest.cs" />
     <Compile Include="GroongaReliabilityTest.cs" />
     <Compile Include="FileWatcherTest.cs" />
