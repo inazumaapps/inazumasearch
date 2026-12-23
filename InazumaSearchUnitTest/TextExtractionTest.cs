@@ -81,5 +81,18 @@ namespace InazumaSearchUnitTest
             Check(new byte[] { 0xff, 0xfe, 0, 0, 65, 0 }, null);
             Check(new byte[] { 0xef, 0xbb, 0xbf, 0xc2 }, null);
         }
+
+        [TestMethod]
+        public void JapaneseAfterLongAsciiPrefix()
+        {
+            foreach (var enc in new[] { new UTF8Encoding(false), Encoding.GetEncoding(932) })
+            {
+                for (int delta = -2; delta <= 1; delta++)
+                {
+                    var expected = new string('a', Boundary + delta) + "日本語の記録と末尾の文字列";
+                    Check(enc.GetBytes(expected), expected);
+                }
+            }
+        }
     }
 }

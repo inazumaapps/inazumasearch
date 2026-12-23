@@ -542,7 +542,7 @@ namespace InazumaSearch.Core
             {
                 // テキストの拡張子として登録されている場合は、テキストファイルとして読み込み
                 Logger.Trace($"Extract as text file - {path}");
-                using (var source = File.OpenRead(path))
+                using (var source = OpenTextSource(path))
                 {
                     return ExtractText(source, UserSettings.TextFileMaxSizeByMB);
                 }
@@ -556,6 +556,13 @@ namespace InazumaSearch.Core
             }
         }
 
+        private static System.IO.Stream OpenTextSource(string path)
+        {
+            // 通常のファイルはストリームがハンドルを所有し、Dispose 時に確実に解放する。
+            try { return System.IO.File.OpenRead(path); }
+            catch (System.IO.PathTooLongException) { return File.OpenRead(path); }
+        }
+
         internal static ExtractFileResult ExtractText(System.IO.Stream source, int maxSizeMB)
         {
             if (source.Length > maxSizeMB * 1024L * 1024)
@@ -565,7 +572,9 @@ namespace InazumaSearch.Core
                     ErrorMessage = $"テキストファイルのサイズが、登録可能な最大サイズ（{maxSizeMB:#,0}MB）を超えています。　※最大サイズは詳細設定より変更可能です",
                 };
             }
-            var body = source.Length == 0 ? string.Empty : ReadText(source);
+            string body;
+            try { body = source.Length == 0 ? string.Empty : ReadText(source); }
+            catch (DecoderFallbackException) { body = null; }
             if (body == null)
             {
                 return new ExtractFileFailed
@@ -613,25 +622,32 @@ namespace InazumaSearch.Core
                 source.Position = encoding.GetPreamble().Length;
                 var chars = new char[encoding.GetMaxCharCount(65536)];
                 var result = new StringBuilder();
-                try
+                do
                 {
-                    do
-                    {
-                        count = source.Read(buffer, 0, 65536);
-                        result.Append(chars, 0, decoder.GetChars(buffer, 0, count, chars, 0, count == 0));
-                    } while (count != 0);
-                    return result.ToString();
-                }
-                catch (DecoderFallbackException)
-                {
-                    return null;
-                }
+                    count = source.Read(buffer, 0, 65536);
+                    result.Append(chars, 0, decoder.GetChars(buffer, 0, count, chars, 0, count == 0));
+                } while (count != 0);
+                return result.ToString();
             }
 
+            // ASCII だけの先頭部分や、最初の多バイト文字の途中で判定しない。
+            // 日本語の判別材料が現れるまで同じバッファを使い、本文は先頭から読む。
+            while (true)
+            {
+                var first = 0;
+                while (first < count && buffer[first] > 0 && buffer[first] < 128 && buffer[first] != 0x1b) first++;
+                if (count - first >= 4096 || source.Position == source.Length) break;
+                count -= first;
+                if (count > 0) Buffer.BlockCopy(buffer, first, buffer, 0, count);
+                var n = source.Read(buffer, count, buffer.Length - count);
+                if (n == 0) throw new System.IO.EndOfStreamException();
+                count += n;
+            }
             string sample;
             var guess = ReadJEnc.JP.GetEncoding(buffer, count, out sample);
             source.Position = 0;
-            using (var reader = new System.IO.StreamReader(source, guess == null ? Encoding.UTF8 : guess.GetEncoding(), false, 4096, leaveOpen: true))
+            var textEncoding = guess == null ? new UTF8Encoding(false, true) : guess.GetEncoding();
+            using (var reader = new System.IO.StreamReader(source, textEncoding, false, 4096, leaveOpen: true))
             {
                 return reader.ReadToEnd();
             }
