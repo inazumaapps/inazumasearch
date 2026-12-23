@@ -218,6 +218,19 @@ namespace InazumaSearch.Core.Crawl
             }
         }
 
+        /// <summary>設定変更後の再開判定と開始を、手動・常駐クロールの開始処理と排他する。</summary>
+        internal void ResumeAlwaysCrawlIfEnabled()
+        {
+            lock (crawlStateLock)
+            {
+                // 停止待ちの間に設定やDBの状態が変わった場合、または別の処理が先に開始した場合は再開しない
+                if (!App.UserSettings.AlwaysCrawlMode || !CanStartCrawl ||
+                    ManualCrawlIsRunning || AlwaysCrawlIsRunning) return;
+
+                StartAlwaysCrawl();
+            }
+        }
+
         internal virtual FileWatcher CreateFileWatcher()
         {
             return new FileWatcher(Logger, App.UserSettings.TargetFolders.Select(f => f.Path).OrderBy(p => p).ToList());

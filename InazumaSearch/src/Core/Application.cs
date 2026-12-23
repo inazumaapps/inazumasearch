@@ -668,8 +668,8 @@ namespace InazumaSearch.Core
                 // 常駐クロールを起動or停止
                 if (flag)
                 {
-                    // 常駐クロール開始
-                    Crawler.StartAlwaysCrawl();
+                    // 別の画面で既に有効になっている場合は二重に開始しない
+                    Crawler.ResumeAlwaysCrawlIfEnabled();
 
                     // 通知アイコンを表示する
                     if (Core.Application.NotifyIcon != null)
@@ -679,18 +679,13 @@ namespace InazumaSearch.Core
                 }
                 else
                 {
-                    var mainTask = Task.Run(async () =>
+                    RunDatabaseUpdate(ownerForm, "常駐クロールを停止しています...", () =>
                     {
-                        // 常駐クロール停止
-                        await Crawler.StopAlwaysCrawlIfRunningAsync(); // 停止完了まで待機
-
-                        // 合わせてスタートアップ起動もオフ
+                        // 監視を停止してからスタートアップ起動を解除する
+                        Crawler.StopAlwaysCrawlIfRunningAsync().GetAwaiter().GetResult();
                         UserSettings.SaveStartUp(false);
                         if (File.Exists(StartupShortcutPath)) File.Delete(StartupShortcutPath);
                     });
-
-                    var f = new ProgressForm(mainTask, "常駐クロールを停止しています...");
-                    f.ShowDialog(ownerForm);
 
                     // 通知アイコンを隠す
                     if (Core.Application.NotifyIcon != null)
@@ -768,29 +763,18 @@ namespace InazumaSearch.Core
         /// </summary>
         public virtual void InvokeWithProgressFormWithoutAlwaysCrawl(IWin32Window ownerForm, string caption, Action mainProc)
         {
-            // 常駐クロールの自動再起動を無効化
+            // 停止待ちから再開まで、監視タイマーによる自動再起動を抑止する
             Crawler.DisableAlwaysCrawlAutoReboot(() =>
-        {
-            // メイン処理
-            var mainTask = Task.Run(async () =>
             {
-                // 常駐クロール実行中の場合、停止
-                await Crawler.StopAlwaysCrawlIfRunningAsync();
+                // 閉じる操作で停止待ちを打ち切らず、処理が完了してからUIスレッドに戻る
+                RunDatabaseUpdate(ownerForm, caption, () =>
+                {
+                    Crawler.StopAlwaysCrawlIfRunningAsync().GetAwaiter().GetResult();
+                    mainProc?.Invoke();
+                });
 
-                // メイン処理を実行
-                mainProc.Invoke();
+                Crawler.ResumeAlwaysCrawlIfEnabled();
             });
-
-            // 進捗状況ダイアログを開き、メイン処理を実行
-            var pf = new ProgressForm(mainTask, caption) { PreventCloseWhileRunning = true };
-            pf.ShowDialog(ownerForm);
-
-            // ユーザー設定で常駐クロールがONの場合、メイン処理完了後に常駐クロールを再開
-            if (UserSettings.AlwaysCrawlMode)
-            {
-                Crawler.StartAlwaysCrawl();
-            }
-        });
         }
 
         /// <summary>
@@ -798,25 +782,14 @@ namespace InazumaSearch.Core
         /// </summary>
         public virtual void RestartAlwaysCrawlIfRunning(Form ownerForm)
         {
-            // 常駐クロール実行中の場合、一度常駐クロールを止めて、最初から常駐クロールを再開する
-            if (Crawler.AlwaysCrawlIsRunning)
-            {
-                // UI側スレッドで処理実行
-                ownerForm.Invoke((MethodInvoker)delegate
-                {
-                    // 常駐クロールの自動再起動を無効化
-                    Crawler.DisableAlwaysCrawlAutoReboot(() =>
-                    {
-                        // 実行中の常駐クロール処理を中止
-                        var stoppingTask = Crawler.StopAlwaysCrawlIfRunningAsync();
-                        var pf = new ProgressForm(stoppingTask, "常駐クロールを再起動中...");
-                        pf.ShowDialog(ownerForm);
+            if (!Crawler.AlwaysCrawlIsRunning) return;
 
-                        // 常駐クロール再開
-                        Crawler.StartAlwaysCrawl();
-                    });
-                });
-            }
+            // ダイアログ表示中に重なった設定変更は、進行中の再起動でまとめて反映する
+            ownerForm.Invoke((MethodInvoker)delegate
+            {
+                if (Crawler.AlwaysCrawlAutoRebootDisabled || !Crawler.AlwaysCrawlIsRunning) return;
+                InvokeWithProgressFormWithoutAlwaysCrawl(ownerForm, "常駐クロールを再起動中...", null);
+            });
         }
 
         /// <summary>

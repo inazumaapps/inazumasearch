@@ -504,6 +504,80 @@ namespace InazumaSearchUnitTest
             Assert.AreEqual(purge ? 0 : 1, manager.Sent.Count(s => s.StartsWith("load")));
         }
 
+        /// <summary>停止完了のタイミングを制御し、実際の監視を開始せずに再開回数を確認する。</summary>
+        private sealed class RestartCrawler : Crawler
+        {
+            /// <summary>再開した回数。</summary>
+            internal int Starts { get; private set; }
+
+            /// <summary>停止待ちの常駐クロールを設定する。</summary>
+            internal RestartCrawler(Application app, Task running) : base(app)
+            {
+                AlwaysCrawlState = new CrawlState(running, new CancellationTokenSource());
+            }
+
+            /// <summary>再開後も実行中の状態を維持する。</summary>
+            public override void StartAlwaysCrawl()
+            {
+                Starts++;
+                AlwaysCrawlState = new CrawlState(new TaskCompletionSource<bool>().Task, new CancellationTokenSource());
+            }
+
+            /// <summary>停止完了直後に手動クロールが開始した状態を作る。</summary>
+            internal void BeginManualCrawl(Task running)
+            {
+                ManualCrawlState = new CrawlState(running, new CancellationTokenSource());
+            }
+        }
+
+        /// <summary>停止待ちの間と再開要求が重なった場合に、二重起動しない。</summary>
+        [TestMethod]
+        public async Task ResumeWaitsForStopAndStartsOnlyOnce()
+        {
+            var manager = new Fake(directory);
+            var app = new TestApp(manager);
+            app.UserSettings.PlainData.AlwaysCrawlMode = true;
+            var running = new TaskCompletionSource<bool>();
+            var crawler = new RestartCrawler(app, running.Task);
+
+            // 停止待ちの間は再開しない
+            var stopping = crawler.StopAlwaysCrawlIfRunningAsync();
+            Assert.IsFalse(stopping.IsCompleted);
+            crawler.ResumeAlwaysCrawlIfEnabled();
+            Assert.AreEqual(0, crawler.Starts);
+            running.SetResult(true);
+            await stopping;
+
+            // 停止完了後の同時要求は一つだけ通す
+            Parallel.For(0, 16, i => crawler.ResumeAlwaysCrawlIfEnabled());
+            Assert.AreEqual(1, crawler.Starts);
+            manager.Shutdown();
+        }
+
+        /// <summary>停止中の設定変更、手動クロール開始、DB停止を再開直前に確認する。</summary>
+        [TestMethod]
+        public void ResumeChecksModeManualCrawlAndDatabase()
+        {
+            var manager = new Fake(directory);
+            var app = new TestApp(manager);
+            var crawler = new RestartCrawler(app, Task.FromResult(true));
+            crawler.ResumeAlwaysCrawlIfEnabled();
+            Assert.AreEqual(0, crawler.Starts);
+
+            // 常駐が有効でも手動クロールと競合させない
+            app.UserSettings.PlainData.AlwaysCrawlMode = true;
+            var manual = new TaskCompletionSource<bool>();
+            crawler.BeginManualCrawl(manual.Task);
+            crawler.ResumeAlwaysCrawlIfEnabled();
+            Assert.AreEqual(0, crawler.Starts);
+
+            // 手動クロールが完了してもDB停止後は再開しない
+            manual.SetResult(true);
+            manager.Shutdown();
+            crawler.ResumeAlwaysCrawlIfEnabled();
+            Assert.AreEqual(0, crawler.Starts);
+        }
+
         private sealed class ObservedCrawler : Crawler
         {
             public FileWatcher Watcher;
