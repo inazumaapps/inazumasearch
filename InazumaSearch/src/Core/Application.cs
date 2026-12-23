@@ -240,7 +240,10 @@ namespace InazumaSearch.Core
         /// アプリケーションの起動 (進捗ダイアログを表示する場合があるため、UIスレッドで立ち上げる必要がある)
         /// </summary>
         /// <returns>正常に起動したかどうか。falseを返した場合はアプリケーションを終了</returns>
-        public virtual bool Boot()
+        public virtual bool Boot() => Boot(false);
+
+        /// <summary>復旧を選んだ場合は元のDBを残し、別のフォルダに検索DBを作成する。</summary>
+        internal bool Boot(bool createNewDatabase)
         {
             // ロガー初期化
             Logger = NLog.LogManager.GetLogger("Application");
@@ -264,8 +267,11 @@ namespace InazumaSearch.Core
             var started = false;
             try
             {
-                GM = CreateManager(DBDirPath);
-                started = BootDatabase();
+                var directory = createNewDatabase
+                    ? Path.Combine(UserSettingDirPath, "db-" + Guid.NewGuid().ToString("N"))
+                    : DBDirPath;
+                GM = CreateManager(directory);
+                started = BootDatabase(createNewDatabase);
                 return started;
             }
             finally
@@ -279,7 +285,7 @@ namespace InazumaSearch.Core
             return new Groonga.Manager(directory, LogDirPath, DebugMode);
         }
 
-        private bool BootDatabase()
+        private bool BootDatabase(bool createNewDatabase)
         {
             if (!File.Exists(GM.GroongaExePath))
             {
@@ -317,9 +323,7 @@ namespace InazumaSearch.Core
                 catch (Exception ex)
                 {
                     Logger.Error(ex, "データベースの復旧に失敗しました。");
-                    Util.ShowErrorMessage("データベースの更新状態を復旧できませんでした。\n文書情報を保護するため、アプリケーションを終了します。");
-                    Quit();
-                    return false;
+                    throw new System.IO.InvalidDataException("データベースの更新状態を復旧できませんでした。", ex);
                 }
             }
 
@@ -371,7 +375,8 @@ namespace InazumaSearch.Core
             // サムネイルフォルダが存在しなければ作成
             Directory.CreateDirectory(ThumbnailDirPath);
 
-            // 最終起動バージョンを保存
+            // 新しいDBの作成に成功してから、保存先と最終起動バージョンを一緒に保存する。
+            if (createNewDatabase) UserSettings.PlainData.DocumentDBDirPath = GM.DBDirPath;
             UserSettings.SaveOnAfterBoot();
 
             // ログ出力
