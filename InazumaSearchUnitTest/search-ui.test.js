@@ -3,8 +3,11 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const source = require('node:fs').readFileSync(__dirname + '/../InazumaSearch/html/inazuma.js', 'utf8');
 const calls = [];
+const textValues = {};
 const ui = {
-    performance, $: () => new Proxy({}, { get: () => () => {} }),
+    performance, $: id => new Proxy({}, { get: (_, method) => value => {
+        if (method === 'text') textValues[id] = value;
+    } }),
     api: { getUserSettings: () => '{"DisplayPageSizeForListView":10}' },
     asyncApi: { search: (...args) => new Promise(resolve => calls.push({args, resolve})) }
 };
@@ -42,4 +45,8 @@ const result = JSON.stringify({ orderList: [], pageSize: 10, nHits: 30, formatDr
     await tick();
     assert.equal(ui.g_searched, false);
     assert.equal(ui.g_searchFinished, true);
+    ui.executeSearch({keyword: 'four'}, true, null, 'A&B');
+    calls[5].resolve(JSON.stringify({ ...JSON.parse(result), folderLabelDrilldownLinks: [{folderLabel: 'A&B'}] }));
+    await tick();
+    assert.equal(textValues['#DRILLDOWN-RESULT-FOLDER-LABEL .selected-drilldown'], '[A&B]');
 })();

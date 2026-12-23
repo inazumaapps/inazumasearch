@@ -141,7 +141,7 @@ function executeSearch(
             var resHtmlFolderLabel = "フォルダラベルで絞り込む: ";
             for(var link of data.folderLabelDrilldownLinks){
                 if (g_lastSelectedFolderLabel === link.folderLabel) { // 現在選択中の絞り込み
-                    resHtml += '<span class="selected-drilldown">[' + link.caption + ']</span> ';
+                    resHtmlFolderLabel += '<span class="selected-drilldown"></span> ';
                 } else if (!g_lastSelectedFolderLabel) { // 絞り込みを行っていない場合のみ、選択肢を表示
                     resHtmlFolderLabel += '<a href="#" class="drilldown-folder-label-link" data-value="' + link.folderLabel + '">' + link.folderLabel + '(' + link.nSubRecs + ')</a> ';
                 }
@@ -150,6 +150,7 @@ function executeSearch(
                 resHtmlFolderLabel += '<a href="#" class="drilldown-folder-label-link" data-value="">解除</a> ';
             }
             $('#DRILLDOWN-RESULT-FOLDER-LABEL').html(resHtmlFolderLabel);
+            $('#DRILLDOWN-RESULT-FOLDER-LABEL .selected-drilldown').text('[' + g_lastSelectedFolderLabel + ']');
         } else {
             $('#DRILLDOWN-RESULT-FOLDER-LABEL').html("");
         }
