@@ -34,7 +34,7 @@ namespace InazumaSearch.Forms
         private static long CountFolder(Core.Application app, string path)
         {
             return app.GM.Select(Table.Documents, limit: 0, outputColumns: new[] { Groonga.VColumn.ID },
-                filter: $"{Column.Documents.KEY} @^ {Groonga.Util.EscapeForScriptStringValue(Util.MakeDocumentDirKeyPrefix(path))}",
+                filter: Util.DocumentFilter(path, true),
                 retryReadOnly: true).SearchResult.NHits;
         }
 
@@ -205,7 +205,16 @@ namespace InazumaSearch.Forms
                 {
                     targetFolders = JsonConvert.DeserializeObject<string[]>(targetFoldersJSON);
                 }
-                OwnerForm.InvokeOnUIThread((f) => { f.CrawlStart(targetFolders); });
+                OwnerForm.InvokeOnUIThread(f =>
+                {
+                    var paths = targetFolders == null ? null : App.UserSettings.ResolveCrawlSelection(targetFolders);
+                    if (paths == null && (targetFolders != null || App.UserSettings.TargetFolders.Count != 1))
+                    {
+                        Util.ShowErrorMessage(f, "検索対象フォルダが変更されました。もう一度クロール対象を選択してください。");
+                        return;
+                    }
+                    f.CrawlStart(paths);
+                });
             }
 
             public string SelectDirectory()
@@ -257,12 +266,19 @@ namespace InazumaSearch.Forms
             /// </summary>
             public bool DeleteTargetDirectory(string path, string revision)
             {
-                return App.ExecuteInExceptionCatcher<bool>(() =>
+                var deleted = false;
+                OwnerForm.InvokeOnUIThread(owner =>
                 {
-                    if (!App.UserSettings.TryDeleteFolder(path, revision)) return false;
-                    App.RestartAlwaysCrawlIfRunning(OwnerForm);
-                    return true;
+                    if (App.Crawler.ManualCrawlIsRunning || Core.Application.BootingBrowserForms.Any(
+                        form => ReferenceEquals(form.App, App) && form.manualCrawlStarting))
+                    {
+                        Util.ShowErrorMessage(owner, "手動クロールが完了してからフォルダを削除してください。");
+                        return;
+                    }
+                    deleted = App.UserSettings.TryDeleteFolder(path, revision);
+                    if (deleted) App.RestartAlwaysCrawlIfRunning(owner);
                 });
+                return deleted;
             }
 
             public void ShowIgnoreEditFormFromSearchResult(string path)
@@ -1173,13 +1189,20 @@ namespace InazumaSearch.Forms
                 return;
             }
 
-            var valueDict = new Dictionary<string, object>
-            {
-                [Column.Documents.KEY] = Core.Util.MakeDocumentFileKey(path),
-                [Column.Documents.RESULT_SELECTED_AT] = Groonga.Util.ToUnixTime(DateTime.Now)
-            };
             if (App.GM.RecoveryRequired) return;
-            try { App.GM.Load(table: Table.Documents, values: new[] { valueDict }); }
+            try
+            {
+                // 検索後に削除された行や旧版のキーに対し、履歴だけの新規行を作らない。
+                var matches = App.GM.Select(Table.Documents, outputColumns: new[] { Column.Documents.KEY },
+                    filter: Util.DocumentFilter(path, false), limit: 2).SearchResult;
+                if (matches.NHits != 1 || matches.Records.Count != 1) return;
+                var valueDict = new Dictionary<string, object>
+                {
+                    [Column.Documents.KEY] = matches.Records[0].Key,
+                    [Column.Documents.RESULT_SELECTED_AT] = Groonga.Util.ToUnixTime(DateTime.Now)
+                };
+                App.GM.Load(table: Table.Documents, values: new[] { valueDict });
+            }
             catch (GroongaFailure ex) when (ex.IsExpected)
             {
                 Util.ShowErrorMessage(this, "ファイルを開きましたが、選択履歴を保存できません。" + ex.Guidance);

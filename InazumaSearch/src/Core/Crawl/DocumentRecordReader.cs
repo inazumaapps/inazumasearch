@@ -28,7 +28,7 @@ namespace InazumaSearch.Core.Crawl
                     cancellationToken.ThrowIfCancellationRequested();
                     string key;
                     long id;
-                    if (!record.TryGetDocumentIdentity(out id, out key) || id <= lastId || records.ContainsKey(key))
+                    if (!record.TryGetDocumentIdentity(out id, out key) || id <= lastId)
                     {
                         manager?.RejectDocumentList();
                         throw new InvalidOperationException("登録済み文書の一覧に不整合があります。");
@@ -45,11 +45,18 @@ namespace InazumaSearch.Core.Crawl
                             lastId = id;
                             continue;
                         }
-                        if (string.IsNullOrWhiteSpace(path) || key != Util.MakeDocumentFileKey(path))
+                        if (!Util.MatchesDocumentKey(key, path))
                         {
                             manager?.RejectDocumentList();
                             throw new InvalidOperationException("登録済み文書のキーとパスが一致しません。");
                         }
+                        // 照合用には現在のキーを使い、更新・削除用には元のレコードのキーを保持する。
+                        key = Util.MakeDocumentFileKey(path);
+                    }
+                    if (records.ContainsKey(key))
+                    {
+                        manager?.RejectDocumentList();
+                        throw new InvalidOperationException("登録済み文書のキーが重複しています。");
                     }
                     records.Add(key, record);
                     lastId = id;

@@ -395,9 +395,9 @@ function displayNextPageResultsIfExists(){
 }
 
 // クロール実行前モーダルにフォルダ表示を追加
-function addFolderToCrawlModal(path, label, fileCount, checked) {
+function addFolderToCrawlModal(path, label, fileCount, checked, revision) {
     var $newItem = $('.folder-item.cloning-base').clone().removeClass('cloning-base');
-    $newItem.find('.crawl-modal-folder-check').attr('data-path', path).prop('checked', checked);
+    $newItem.find('.crawl-modal-folder-check').attr('data-path', path).attr('data-revision', revision).prop('checked', checked);
     $newItem.find('.path').text(path);
     $newItem.find('.file-count').text(fileCount);
     if (label) {
@@ -441,9 +441,10 @@ function updateFolderListOnCrawlModalAsync() {
         var data = JSON.parse(json);
         if (data) {
             if (data.errorMessage) api.showErrorMessage(data.errorMessage);
-            for (dir of data.targetDirectories) {
-                addFolderToCrawlModal(dir.Path, dir.Label, data.fileCounts[dir.Path] ?? "取得不能", !data.excludingFlags[dir.Path]);
-            }
+            data.targetDirectories.forEach((dir, index) => {
+                addFolderToCrawlModal(dir.Path, dir.Label, data.fileCounts[dir.Path] ?? "取得不能",
+                    !data.excludingFlags[dir.Path], data.revisions[index]);
+            });
         }
         $('#PROGRESS-BAR-IN-CRAWL-MODAL').hide();
         $('#CRAWL-MODAL-ALL-CHECK-AREA').show();
@@ -582,10 +583,10 @@ $(async function () {
         onCloseEnd: function () {
             // クロール実行ボタンを押していればクロール処理
             if ($('#CRAWL-MODAL').attr('data-decide-flag') === '1') {
-                // チェックしているフォルダのパスを取得
+                // 同じパスの再登録も区別するため、表示時の登録識別子を渡す
                 var targetFolders = [];
                 $('.crawl-modal-folder-check:checked[data-path]').each(function () {
-                    targetFolders.push($(this).attr('data-path'));
+                    targetFolders.push($(this).attr('data-revision'));
                 });
                 startCrawl(targetFolders);
             }

@@ -230,22 +230,23 @@ namespace InazumaSearch.Core.Crawl.Work
 
             // 情報取得中に消失したファイルは、後続のDB整理で再確認できるよう記録しない。
             crawlResult.FoundTargetFilePathSet.Add(FilePath);
-            var key = Util.MakeDocumentFileKey(FilePath);
+            var lookupKey = Util.MakeDocumentFileKey(FilePath);
+            var key = lookupKey;
 
             _app.GM.EnsureAvailable();
             // ファイルがすでに登録されていて、日付もサイズも変わっていなければスキップ
             if (AlreadyDBRecordMap.ContainsKey(key))
             {
                 var rec = AlreadyDBRecordMap[key];
+                key = (string)rec.Key;
                 var recSize = rec.GetIntValue(Column.Documents.SIZE).Value;
                 var recUpdated = (double)rec[Column.Documents.FILE_UPDATED_AT];
                 var recMajorVerOnUpdated = rec.GetIntValue(Column.Documents.APPLICATION_MAJOR_VERSION_ON_UPDATED).Value;
                 var recMinorVerOnUpdated = rec.GetIntValue(Column.Documents.APPLICATION_MINOR_VERSION_ON_UPDATED).Value;
 
-                // 日付はGroonga側とFileInfo側で精度の違いがある場合があるため、秒部分のみ比較
-                var recUpdatedSec = Math.Floor(recUpdated);
-                var fileUpdatedSec = Math.Floor(Groonga.Util.ToUnixTime(fileUpdated));
-                if (recSize == fileSize && recUpdatedSec == fileUpdatedSec)
+                // Groonga の Time はマイクロ秒単位。浮動小数点の往復誤差だけを許容する。
+                var fileTime = Groonga.Util.ToUnixTime(fileUpdated);
+                if (recSize == fileSize && Math.Abs(recUpdated - fileTime) < 0.000002)
                 {
                     // ver 0.25.0より前かつeml形式のファイルであればスキップしない（ver 0.25.0でパース方法に変更が入ったため）
                     var ext = Path.GetExtension(FilePath).TrimStart('.').ToLower();
@@ -333,15 +334,14 @@ namespace InazumaSearch.Core.Crawl.Work
 
             Thread.Sleep(0); // 他のスレッドに処理を渡す
 
-            // 設定保存でリストが差し替わった場合、変更前に積まれた処理から無視対象を戻さない。
-            if (!ReferenceEquals(foldersAtScheduling, _app.UserSettings.TargetFolders) &&
-                _app.GetIgnoreSettings().Any(setting => setting.IsMatch(FilePath, false)))
+            // 待機中に登録解除・再登録や無視設定の変更があった場合は次の走査に任せる。
+            if (!ReferenceEquals(foldersAtScheduling, _app.UserSettings.TargetFolders))
                 return UpdateResult.SKIPPED;
 
             // 付与するべきフォルダラベル一覧を取得
-            var folderLabels = _app.UserSettings.FindTargetFoldersFromDocumentKey(key).Select((f) => f.Label)
-                                                                                      .Where((lbl) => !string.IsNullOrWhiteSpace(lbl))
-                                                                                      .ToArray();
+            var folders = _app.UserSettings.FindTargetFoldersFromDocumentKey(lookupKey).ToList();
+            if (folders.Count == 0) return UpdateResult.SKIPPED;
+            var folderLabels = folders.Select(f => f.Label).Where(label => !string.IsNullOrWhiteSpace(label)).ToArray();
 
             // Groongaへデータを登録
             var appVer = ApplicationEnvironment.GetVersion();
@@ -366,7 +366,12 @@ namespace InazumaSearch.Core.Crawl.Work
 
             // 反映件数の検証もManagerの排他区間内で行う。部分反映の可能性が
             // あるため、失敗時は再送・削除せず、そのままクロールを中断する。
-            StoreDocument(_app.GM, obj);
+            lock (_app.UserSettings.FolderLock)
+            {
+                if (!ReferenceEquals(foldersAtScheduling, _app.UserSettings.TargetFolders))
+                    return UpdateResult.SKIPPED;
+                StoreDocument(_app.GM, obj);
+            }
 
             Thread.Sleep(0); // 他のスレッドに処理を渡す
 

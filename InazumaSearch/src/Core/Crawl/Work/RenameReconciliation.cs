@@ -23,7 +23,7 @@ namespace InazumaSearch.Core.Crawl.Work
         {
             // 通常の部分クロールと違い、設定外の文書を検索・削除しない。
             var prefix = Util.MakeDocumentDirKeyPrefix(root);
-            var filter = $"{Column.Documents.KEY} @^ {Groonga.Util.EscapeForScriptStringValue(prefix)}";
+            var filter = Util.DocumentFilter(root, true);
             progress?.Report(new ProgressState { CurrentStep = ProgressState.Step.RecordUpdateProcessBegin, Path = root });
             var records = ReadDocumentRecords(filter, cToken);
             var ignore = _app.GetIgnoreSettings();
@@ -72,7 +72,7 @@ namespace InazumaSearch.Core.Crawl.Work
                 cToken.ThrowIfCancellationRequested();
                 if (attributes == null)
                 {
-                    if (_app.GM.DeleteDocumentIfCurrent(pair.Key, pair.Value.Id)) crawlResult.Deleted++;
+                    if (_app.GM.DeleteDocumentIfCurrent((string)pair.Value.Key, pair.Value.Id)) crawlResult.Deleted++;
                     InsertCoolTime(50);
                 }
                 else if (!attributes.Value.HasFlag(System.IO.FileAttributes.Directory)

@@ -915,7 +915,7 @@ namespace InazumaSearch.Core
                 , outputColumns: new[] { Column.Documents.KEY, Column.Documents.FILE_PATH }
                 , limit: -1
                 , sortKeys: new[] { Column.Documents.KEY }
-                , filter: $"{Column.Documents.KEY} @^ {Groonga.Util.EscapeForScriptStringValue(Util.MakeDocumentDirKeyPrefix(ignoreSetting.DirPathLower))}" // ベースフォルダパスから始まるキーを検索
+                , filter: Util.DocumentFilter(ignoreSetting.DirPath, true) // ベースフォルダパスから始まるキーを検索
             );
 
             // 無視対象の文書データをリストに格納して返す
@@ -925,7 +925,7 @@ namespace InazumaSearch.Core
                 var key = rec.Key as string;
                 var path = rec.DocumentPath;
                 if (path == string.Empty) continue;
-                if (string.IsNullOrWhiteSpace(path) || key != Util.MakeDocumentFileKey(path)) GM.RejectDocumentList();
+                if (!Util.MatchesDocumentKey(key, path)) GM.RejectDocumentList();
 
                 if (ignoreSetting.IsMatch(path, isDirectory: false))
                 {

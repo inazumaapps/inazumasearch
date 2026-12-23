@@ -133,11 +133,11 @@ namespace InazumaSearch.Core.Crawl
             // (2) 設定に登録されている検索対象フォルダのどれにも含まれていない（＝検索対象フォルダが削除され、文書が残った）
             if (targetDirPaths != null)
             {
-                var targetKeyPrefixes1 = targetDirPaths.Select(dir => Util.MakeDocumentDirKeyPrefix(dir));
-                var exprs1 = targetKeyPrefixes1.Select(key => $"{Column.Documents.KEY} @^ {Groonga.Util.EscapeForScriptStringValue(key)}");
-
-                var targetKeyPrefixes2 = _app.UserSettings.TargetFolders.Select(folder => Util.MakeDocumentDirKeyPrefix(folder.Path));
-                var exprs2 = targetKeyPrefixes2.Select(key => $"!({Column.Documents.KEY} @^ {Groonga.Util.EscapeForScriptStringValue(key)})");
+                // 最後の登録を解除した直後に残っていた常駐通知を処理しない。
+                var folders = _app.UserSettings.TargetFolders;
+                if (folders.Count == 0) return new Dictionary<string, Groonga.RecordSet.Record>();
+                var exprs1 = targetDirPaths.Select(dir => Util.DocumentFilter(dir, true));
+                var exprs2 = folders.Select(folder => $"!({Util.DocumentFilter(folder.Path, true)})");
 
                 filter = $"({string.Join(" || ", exprs1)}) || ({string.Join(" && ", exprs2)})";
             }

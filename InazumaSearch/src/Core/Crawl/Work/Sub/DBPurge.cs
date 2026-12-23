@@ -82,7 +82,7 @@ namespace InazumaSearch.Core.Crawl.Work
                         );
 
                         // DBから対象の文書データを削除
-                        if (_app.GM.DeleteDocumentIfCurrent(key, rec.Id))
+                        if (_app.GM.DeleteDocumentIfCurrent((string)rec.Key, rec.Id))
                         {
                             crawlResult.Deleted++;
                             Logger.Trace("Purge - {0}", key);

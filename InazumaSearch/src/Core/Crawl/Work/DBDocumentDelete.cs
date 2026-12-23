@@ -74,10 +74,9 @@ namespace InazumaSearch.Core.Crawl.Work
                 );
 
                 // DBから対象の文書データを削除 (未登録のファイルは、キー指定だと失敗扱いの応答になるため条件で指定)
-                var filter = $"{Column.Documents.KEY} == {Groonga.Util.EscapeForScriptStringValue(Util.MakeDocumentFileKey(FilePath))}";
                 // Deleted 通知だけではファイルとフォルダを区別できない。区切り付きの子孫も対象にする。
-                var prefix = Groonga.Util.EscapeForScriptStringValue(Util.MakeDocumentDirKeyPrefix(FilePath));
-                _app.GM.Delete(Table.Documents, filter: $"{filter} || {Column.Documents.KEY} @^ {prefix}");
+                var filter = Util.DocumentFilter(FilePath, false) + " || " + Util.DocumentFilter(FilePath, true);
+                _app.GM.Delete(Table.Documents, filter: filter);
 
                 // 常駐クロールの場合はクールタイムを挟む (処理の経過時間×3, 最低0.5秒)
                 InsertCoolTime(500);

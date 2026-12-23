@@ -151,6 +151,88 @@ namespace InazumaSearchUnitTest
         }
 
         [TestMethod]
+        public void RegionChangeKeepsIndexAvailableAndRecognizesLegacyKey()
+        {
+            var previous = Thread.CurrentThread.CurrentCulture;
+            var path = At("Index.txt");
+            var turkish = System.Globalization.CultureInfo.GetCultureInfo("tr-TR");
+            try
+            {
+                Thread.CurrentThread.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("ja-JP");
+                File.WriteAllText(path, "apricot");
+                app.Crawler.RunFullCrawlAsync(null).GetAwaiter().GetResult();
+                var id = AssertHit("apricot", path);
+                Thread.CurrentThread.CurrentCulture = turkish;
+                Assert.AreEqual("f:c:\\index\\", Util.MakeDocumentDirKeyPrefix(@"C:\Index"));
+                Assert.AreEqual(1, app.Crawler.RunFullCrawlAsync(null).GetAwaiter().GetResult().Skipped);
+                Assert.AreEqual(id, AssertHit("apricot", path));
+                Assert.IsFalse(db.RecoveryRequired);
+
+                // 旧トルコ語環境で作成した行を別の地域で更新しても重複させない。
+                Thread.CurrentThread.CurrentCulture = previous;
+                var legacyDir = Directory.CreateDirectory(At("Items")).FullName;
+                var legacy = Path.Combine(legacyDir, "Item.txt");
+                File.WriteAllText(legacy, "coconut");
+                db.Load(new[] { new Dictionary<string, object> {
+                    { "_key", "f:" + legacy.ToLower(turkish) }, { "file_path", legacy }
+                } }, Table.Documents);
+                Assert.AreEqual(1, app.Crawler.RunFullCrawlAsync(null).GetAwaiter().GetResult().Updated);
+                Assert.AreEqual(2L, db.Select(Table.Documents, limit: 0).SearchResult.NHits);
+                Assert.AreEqual(1L, db.Select(Table.Documents, filter: Util.DocumentFilter(legacyDir, true)).SearchResult.NHits);
+                Assert.AreEqual(1L, db.Select(Table.Documents, filter: Util.DocumentFilter(legacy, false)).SearchResult.NHits);
+                File.Delete(legacy);
+                Assert.AreEqual(1, app.Crawler.RunFullCrawlAsync(null).GetAwaiter().GetResult().Deleted);
+                AssertKeys(path);
+            }
+            finally { Thread.CurrentThread.CurrentCulture = previous; }
+        }
+
+        [TestMethod]
+        public void RemovedFolderCannotBeCrawledFromOldSelectionOrQueuedUpdate()
+        {
+            var file = At("private.txt");
+            File.WriteAllText(file, "private");
+            var pending = new Stack<IWork>();
+            var result = new Result();
+            new BackgroundFileCrawl(app, file, app.GetIgnoreSettings()).Execute(pending, result, CancellationToken.None);
+            var store = app.UserSettings;
+            var revision = store.TargetFolders.Single().Revision;
+            CollectionAssert.AreEqual(new[] { root }, store.ResolveCrawlSelection(new[] { revision }));
+            Assert.IsTrue(store.TryDeleteFolder(root, revision));
+            Assert.ThrowsException<InvalidOperationException>(() =>
+                app.Crawler.RunFullCrawlAsync(new[] { root }).GetAwaiter().GetResult());
+            Assert.IsFalse(db.RecoveryRequired);
+            var other = Directory.CreateDirectory(Path.Combine(directory, "other")).FullName;
+            Assert.IsTrue(store.TryAddFolder(new UserSetting.TargetFolder { Path = other, Type = UserSetting.TargetFolderType.DocumentFile }));
+            Assert.ThrowsException<InvalidOperationException>(() =>
+                app.Crawler.RunFullCrawlAsync(new[] { other, root }).GetAwaiter().GetResult());
+            Assert.IsTrue(store.TryAddFolder(new UserSetting.TargetFolder { Path = root, Type = UserSetting.TargetFolderType.DocumentFile }));
+            Assert.IsNull(store.ResolveCrawlSelection(new[] { revision }));
+            Assert.IsNull(store.ResolveCrawlSelection(new string[0]));
+            pending.Pop().Execute(pending, result, CancellationToken.None);
+            AssertKeys();
+            Assert.AreEqual(1, app.Crawler.RunFullCrawlAsync(new[] { root }).GetAwaiter().GetResult().Updated);
+            AssertHit("private", file);
+        }
+
+        [TestMethod]
+        public void SameSizeChangeWithinSecondUpdatesBodyAndThenSkips()
+        {
+            var path = At("quick.txt");
+            var time = new DateTime(2026, 1, 1, 10, 10, 10, 100, DateTimeKind.Utc);
+            File.WriteAllText(path, "apricot");
+            File.SetLastWriteTimeUtc(path, time);
+            app.Crawler.RunFullCrawlAsync(null).GetAwaiter().GetResult();
+            AssertHit("apricot", path);
+            File.WriteAllText(path, "coconut");
+            File.SetLastWriteTimeUtc(path, time.AddMilliseconds(500));
+            Assert.AreEqual(1, app.Crawler.RunFullCrawlAsync(null).GetAwaiter().GetResult().Updated);
+            AssertHit("coconut", path);
+            Assert.AreEqual(0L, db.Select(Table.Documents, query: "apricot", matchColumns: new[] { "body" }).SearchResult.NHits);
+            Assert.AreEqual(1, app.Crawler.RunFullCrawlAsync(null).GetAwaiter().GetResult().Skipped);
+        }
+
+        [TestMethod]
         public void MissingNewNameMovesFileAcrossDirectories()
         {
             var oldPath = At(@"A\old.txt");

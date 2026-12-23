@@ -158,6 +158,16 @@ namespace InazumaSearch.Core.Crawl
         protected virtual void ExecuteManualCrawl(IEnumerable<string> targetDirPaths, Result res,
             CancellationTokenSource ctSource, IProgress<ProgressState> progress)
         {
+            // 古い画面や停止待ちの間に登録解除されたパスでは一覧取得も削除も行わない。
+            if (targetDirPaths != null)
+            {
+                var selected = targetDirPaths.ToArray();
+                var current = new HashSet<string>(App.GetCrawlTargetDirPaths(null), StringComparer.OrdinalIgnoreCase);
+                if (selected.Length == 0 || selected.Any(path => !current.Contains(path)))
+                    throw new InvalidOperationException("検索対象フォルダが変更されました。もう一度クロール対象を選択してください。");
+                targetDirPaths = selected;
+            }
+
             Logger.Info("手動クロール開始");
 
             Task countTask = null;

@@ -74,7 +74,7 @@ namespace InazumaSearch.Core
             }
 
             private readonly object saveLock = new object();
-            private readonly object FolderLock = new object();
+            internal readonly object FolderLock = new object();
 
             public virtual void Save()
             {
@@ -164,7 +164,7 @@ namespace InazumaSearch.Core
             /// <param name="key"></param>
             public virtual IEnumerable<TargetFolder> FindTargetFoldersFromDocumentKey(string key)
             {
-                var folders = TargetFolders.Where((f) => key.StartsWith(Util.MakeDocumentDirKeyPrefix(f.Path)));
+                var folders = TargetFolders.Where((f) => key.StartsWith(Util.MakeDocumentDirKeyPrefix(f.Path), StringComparison.Ordinal));
                 return folders;
             }
 
@@ -225,6 +225,16 @@ namespace InazumaSearch.Core
                 if (string.IsNullOrEmpty(key)) return null;
                 return TargetFolders.FirstOrDefault(f => f.Revision == revision &&
                     string.Equals(FolderKey(f.Path), key, StringComparison.OrdinalIgnoreCase));
+            }
+
+            // 一部だけ残っていても古い選択全体を無効にする。空の選択を全件扱いしない。
+            internal string[] ResolveCrawlSelection(string[] revisions)
+            {
+                var folders = TargetFolders.Where(f => f.Type == TargetFolderType.DocumentFile).ToList();
+                if (revisions == null || revisions.Length == 0) return null;
+                var selected = new HashSet<string>(revisions, StringComparer.Ordinal);
+                var paths = folders.Where(f => selected.Contains(f.Revision)).Select(f => f.Path).ToArray();
+                return paths.Length == revisions.Length ? paths : null;
             }
 
             internal bool TryDeleteFolder(string path, string revision)

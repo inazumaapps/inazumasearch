@@ -13,7 +13,38 @@ namespace InazumaSearch.Core
         /// </summary>
         public static string MakeDocumentFileKey(string fullPath)
         {
-            return "f:" + fullPath.ToLower();
+            return "f:" + fullPath.ToLowerInvariant();
+        }
+
+        // 旧版は実行時の地域設定で小文字化していた。保存パスから再現できるキーだけを許可する。
+        internal static bool MatchesDocumentKey(string key, string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            return key == MakeDocumentFileKey(path) ||
+                key == "f:" + path.ToLower(System.Globalization.CultureInfo.GetCultureInfo("tr-TR")) ||
+                key == "f:" + path.ToLower(System.Globalization.CultureInfo.GetCultureInfo("ja-JP"));
+        }
+
+        // 旧キーで登録された行も取得する。異なるパスの旧キー候補を誤削除しないよう
+        // 追加の候補は保存パスとも照合する。
+        internal static string DocumentFilter(string path, bool directory)
+        {
+            if (directory && !path.EndsWith(@"\")) path += @"\";
+            var op = directory ? "@^" : "==";
+            // file_path の全文索引ではパスの前方一致が欠落するので、ディレクトリには folder_path を使う。
+            var column = directory ? Column.Documents.FOLDER_PATH : Column.Documents.FILE_PATH;
+            var current = MakeDocumentFileKey(path);
+            var filter = $"{Column.Documents.KEY} {op} {Groonga.Util.EscapeForScriptStringValue(current)}";
+            if (path.IndexOfAny(new[] { 'I', 'İ' }) < 0) return filter;
+            var previous = "f:" + path.ToLower(System.Globalization.CultureInfo.GetCultureInfo("tr-TR"));
+            var ordinary = "f:" + path.ToLower(System.Globalization.CultureInfo.GetCultureInfo("ja-JP"));
+            foreach (var key in new System.Collections.Generic.HashSet<string> { previous, ordinary })
+            {
+                if (key == current) continue;
+                filter += $" || ({Column.Documents.KEY} {op} {Groonga.Util.EscapeForScriptStringValue(key)}" +
+                    $" && {column} {op} {Groonga.Util.EscapeForScriptStringValue(path)})";
+            }
+            return "(" + filter + ")";
         }
 
         /// <summary>
@@ -24,7 +55,7 @@ namespace InazumaSearch.Core
         {
             // 名前が部分一致する別のフォルダを誤って検索対象としないように、フォルダパスの最後に\を付ける
             // （ただし、ドライブ直下の場合はすでに「C:\」のようなパスとなっているため、それも考慮）
-            var lowerPath = dirPath.ToLower();
+            var lowerPath = dirPath.ToLowerInvariant();
             if (!lowerPath.EndsWith(@"\")) lowerPath = lowerPath + @"\";
             return "f:" + lowerPath;
         }

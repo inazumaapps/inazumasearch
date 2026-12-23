@@ -94,12 +94,12 @@ namespace InazumaSearch.Core
                 if (pattern.Relative)
                 {
                     // 相対パス指定の場合 (パス構成要素の前方一致)
-                    pattern.DirRegex = new Regex($@"^{regexPattern}(?:$|\\)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+                    pattern.DirRegex = new Regex($@"^{regexPattern}(?:$|\\)", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
                     if (pattern.DirectoryOnly)
                     {
                         // フォルダを対象とするパターン（末尾が "\" ）の場合は、ファイルパスに対して末尾にマッチしてはならない
-                        pattern.FileRegex = new Regex($@"^{regexPattern}\\", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+                        pattern.FileRegex = new Regex($@"^{regexPattern}\\", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
                     }
                     else
                     {
@@ -109,12 +109,12 @@ namespace InazumaSearch.Core
                 else
                 {
                     // 相対パス指定でない場合 (パス構成要素のうち、どれか1つだけでもマッチするならOK)
-                    pattern.DirRegex = new Regex($@"(?:^|\\){regexPattern}(?:$|\\)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+                    pattern.DirRegex = new Regex($@"(?:^|\\){regexPattern}(?:$|\\)", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
                     if (pattern.DirectoryOnly)
                     {
                         // フォルダを対象とするパターン（末尾が "\" ）の場合は、ファイルパスに対して末尾にマッチしてはならない
-                        pattern.FileRegex = new Regex($@"(?:^|\\){regexPattern}\\", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+                        pattern.FileRegex = new Regex($@"(?:^|\\){regexPattern}\\", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
                     }
                     else
                     {
@@ -127,6 +127,8 @@ namespace InazumaSearch.Core
         }
 
         #region プロパティ
+
+        internal string DirPath { get; private set; }
 
         /// <summary>
         /// 基準フォルダのパス。比較のために小文字に変換されている
@@ -146,7 +148,8 @@ namespace InazumaSearch.Core
         /// <param name="dirPath"></param>
         public IgnoreSetting(string dirPath)
         {
-            DirPathLower = dirPath.ToLower().Replace('/', '\\').TrimEnd('\\'); // 正規化のため、/マークは\に置換。また、最後に\マークがついていれば取り除く
+            DirPath = dirPath.Replace('/', '\\').TrimEnd('\\');
+            DirPathLower = DirPath.ToLowerInvariant();
         }
 
         /// <summary>
@@ -196,7 +199,7 @@ namespace InazumaSearch.Core
         public virtual bool IsMatch(string path, bool isDirectory)
         {
             // 小文字に変換してから比較
-            var pathLower = path.Replace('/', '\\').ToLower();
+            var pathLower = path.Replace('/', '\\').ToLowerInvariant();
             if (pathLower.StartsWith(DirPathLower + "\\", System.StringComparison.Ordinal))
             {
                 // 相対パスとファイル名取得
